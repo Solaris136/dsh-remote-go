@@ -1,6 +1,7 @@
 /** Remote runtime preparation: `npx` pinned to the local DSH version against the remote's real `$DSH_HOME`; the
  * executor runs only fixed templates. */
 import { errors } from './errors.js'
+import { REMOTE_OWNED_ENV } from './constants.js'
 import { headTail, shellQuote, type BilingualText } from './util.js'
 import { isNodeVersionSupported, normalizeVersion, parseVersion, versionsEqual } from './version.js'
 import type { RemoteFacts } from './probe.js'
@@ -90,7 +91,7 @@ export function planNpx(input: PlanNpxInput): LaunchPlan {
 export function buildPreflightCommand(plan: LaunchPlan): string {
   const pathPrefix = plan.start.nodeBinDir ? `PATH=${shellQuote(plan.start.nodeBinDir)}:"$PATH" ` : ''
   return `set -eu
-${pathPrefix}npm_config_loglevel=http ${shellQuote(plan.start.npxPath)} -y @deepseek-ai/dsh@${normalizeVersion(plan.start.targetVersion)} --version`
+${pathPrefix}npm_config_loglevel=http ${REMOTE_OWNED_ENV}=1 ${shellQuote(plan.start.npxPath)} -y @deepseek-ai/dsh@${normalizeVersion(plan.start.targetVersion)} --version`
 }
 
 export async function verifyNpxVersion(

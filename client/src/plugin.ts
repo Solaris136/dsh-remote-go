@@ -155,6 +155,7 @@ const components = Object.assign(
   { RemoteIcon, PluginOverlay, HostListView, HostCard, EmptyHosts },
   { ManageWindow, ConnectWindow, ConnectLog, ConnectProgress, ErrorCard },
   { FingerprintCard, PasswordPrompt, RemoteConflictPrompt, StopRemoteDialog, KeyFilePicker },
+  { HostActionDialog },
   { WizardDialog, DiagnoseDrawer, SettingsModal, DownloadCenter, DownloadProgress },
   { StatusDot, Modal, Button, Notice, Toast },
 )

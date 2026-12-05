@@ -664,6 +664,7 @@ function recordMoveBefore(dom) {
 async function framedCarrier(options = {}) {
   const execCalls = []
   const doc = fakeDocument({
+    title: options.localTitle,
     execCommand:
       options.execCommand === undefined
         ? () => {
@@ -691,7 +692,7 @@ async function framedCarrier(options = {}) {
   const frame = root.children.find((node) => node.tagName === 'IFRAME')
   const frameNative = []
   const frameWindow = {
-    document: fakeFrameDocument({ execCommand: options.frameExecCommand }),
+    document: fakeFrameDocument({ execCommand: options.frameExecCommand, title: options.frameTitle }),
     innerWidth: 1200,
     innerHeight: 800,
     URL,
@@ -1045,6 +1046,28 @@ test('the desktop carrier refuses a disguised loopback URL before it acquires a 
   }
 })
 
+test('the tab title follows the framed remote and comes back to the local title', async () => {
+  const { local, doc, frameWindow } = await framedCarrier({
+    localTitle: '本地会话 · DSH',
+    frameTitle: '远端会话 · DSH',
+  })
+  try {
+    // The guest page is same-origin, and the remote SPA wrote its own title: the parent tab must follow (issue #94).
+    assert.equal(doc.title, '远端会话 · DSH', 'mounting the framed remote takes the tab title over')
+    // A later remote navigation writes title again; the one-second fallback poll catches it even without a mutation
+    // observer (the fake page does not provide one).
+    frameWindow.document.title = '另一个远端会话 · DSH'
+    assert.ok(
+      await eventually(() => doc.title === '另一个远端会话 · DSH'),
+      'a later remote session title reaches the parent tab',
+    )
+    await local.carrier.close()
+    assert.equal(doc.title, '本地会话 · DSH', 'leaving the remote restores the local title')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
 /** Host cards and the link actions they offer: one row per original test, so a failure names its case. */
 test('host list renders the empty state and a connected card', () => {
   const empty = listView({ state: stateWith({ firstRun: true }) })
@@ -1066,6 +1089,7 @@ test('a connected host card offers a remote restart and a restarting one shows i
   const restart = buttonOf(connected, 'host-restart')
   assert.match(restart, />重启</, 'the restart action reads "重启"')
   assert.match(restart, /aria-label="重启远端 DSH"/, 'the short label keeps the full accessible name')
+  assert.match(buttonTagOf(connected, 'host-restart'), /drg-btn-danger/, 'restart kills remote tasks: it is dangerous')
   assert.doesNotMatch(connected, /data-progress="restarting-remote"/)
   const restarting = listOfHosts(
     hostView({ status: 'connecting', phase: 'start', progress: { code: 'restarting-remote' }, remote: remoteOff() }),
@@ -1103,6 +1127,7 @@ test('a connected host card offers stopping the remote DSH and a stopping one sh
   const stop = buttonOf(connected, 'host-stop-remote')
   assert.match(stop, />关闭</, 'the stop action reads "关闭"')
   assert.match(stop, /aria-label="关闭远端 DSH"/, 'the short label keeps the full accessible name')
+  assert.match(buttonTagOf(connected, 'host-stop-remote'), /drg-btn-danger/, 'stopping is dangerous')
   assert.doesNotMatch(connected, /data-progress="stopping-remote"/)
   assert.doesNotMatch(buttonTagOf(connected, 'host-stop-remote'), /disabled=""/)
 
@@ -1153,26 +1178,50 @@ test('the connect window titles a restart or a reconnect and prints its log', ()
   matchesAll(reconnecting, [/正在连接「测试机」/, /正在连接 SSH…/, /reconnect requested/])
 })
 
-test('the stop confirmation names the destructive action and its consequences in both languages', () => {
-  const zh = renderOf(C.StopRemoteDialog, { t, onConfirm: noop, onCancel: noop })
-  matchesAll(zh, [
+test('one confirmation names the host and explains stopping, restarting and disconnecting', () => {
+  const dialog = (kind, extra = {}) =>
+    renderOf(C.HostActionDialog, { t, kind, hostName: 'prod-1', onConfirm: noop, onCancel: noop, ...extra })
+  const stop = dialog('stop')
+  matchesAll(stop, [
     /data-testid="stop-remote-dialog"/,
-    /关闭远端 DSH？/,
-    /会停止远端进程/,
-    /可随时重连/,
+    /关闭「prod-1」的远端 DSH？/,
+    /会停止「prod-1」上的远端 DSH 并断开连接/,
+    /远端正在进行的任务会被终止/,
     /data-testid="stop-remote-confirm"/,
     /data-testid="stop-remote-cancel"/,
   ])
-  assert.match(buttonOf(zh, 'stop-remote-confirm'), />关闭</, 'the confirmation action reads "关闭"')
-  const zhConfirm = buttonTagOf(zh, 'stop-remote-confirm')
-  assert.match(zhConfirm, /drg-btn-danger|danger/, 'stopping the remote process is a destructive action')
-  assert.doesNotMatch(zhConfirm, /disabled=""/)
-  const busy = renderOf(C.StopRemoteDialog, { t, busy: true, onConfirm: noop, onCancel: noop })
-  assert.match(busy, /正在关闭…/)
-  assert.match(buttonTagOf(busy, 'stop-remote-confirm'), /disabled=""/)
-  assert.match(buttonTagOf(busy, 'stop-remote-cancel'), /disabled=""/)
-  const en = renderOf(C.StopRemoteDialog, { t: enT, getLocaleId: () => 'en', onConfirm: noop, onCancel: noop })
-  matchesAll(en, [/Stop the remote DSH\?/, /Stops the remote process/, /reconnect later/])
+  assert.match(buttonTagOf(stop, 'stop-remote-confirm'), /drg-btn-danger|danger/, 'stopping is destructive')
+  const restart = dialog('restart')
+  matchesAll(restart, [
+    /data-testid="restart-remote-dialog"/,
+    /重启「prod-1」的远端 DSH？/,
+    /会重启「prod-1」的远端 DSH（换新端口）/,
+    /正在进行中的远端任务会被终止/,
+  ])
+  assert.match(buttonTagOf(restart, 'restart-remote-confirm'), /drg-btn-danger|danger/)
+  const disconnect = dialog('disconnect')
+  matchesAll(disconnect, [
+    /data-testid="disconnect-dialog"/,
+    /断开与「prod-1」的连接？/,
+    /只断开与「prod-1」的链路/,
+    /远端 DSH 继续运行/,
+  ])
+  // A host with no name still gets a readable dialog instead of "undefined".
+  assert.match(dialog('stop', { hostName: '' }).replace(/<!-- -->/g, ''), /关闭「这台主机」的远端 DSH？/)
+  // Busy disables both actions and swaps the confirm label for the progress text.
+  const busy = dialog('restart', { busy: true })
+  assert.match(busy, /正在重启…/)
+  assert.match(buttonTagOf(busy, 'restart-remote-confirm'), /disabled=""/)
+  assert.match(buttonTagOf(busy, 'restart-remote-cancel'), /disabled=""/)
+  const en = renderOf(C.HostActionDialog, {
+    t: enT,
+    getLocaleId: () => 'en',
+    kind: 'disconnect',
+    hostName: 'prod-1',
+    onConfirm: noop,
+    onCancel: noop,
+  })
+  matchesAll(en, [/Disconnect from (&quot;|")prod-1(&quot;|")\?/, /only drops the link/, /remote DSH keeps running/])
 })
 
 test('api.stopRemote posts the stop-remote route and returns the Host answer', async () => {

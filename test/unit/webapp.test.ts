@@ -21,9 +21,13 @@ import {
 import {
   BROWSER_CARRIER_PATCH_FILE,
   buildBrowserCarrierProbe,
+  buildNpmLogProbeCommand,
   buildStartCommand,
   buildStartScript,
   ensureBrowserCarrier,
+  parseNpmLogProbe,
+  readRemoteNpmLogDiagnostics,
+  startFailurePhase,
   startRemoteWeb,
 } from '../../dist/src/remote-web/start.js'
 import { stopRemoteWeb } from '../../dist/src/remote-web/stop.js'
@@ -131,6 +135,7 @@ test('parseWebLine extracts loopback port and token', () => {
 test('buildStartCommand produces the pinned npx launch command against ~/.dsh', () => {
   const command = buildStartCommand(npxPlan(), LAYOUT)
   assert.ok(command.includes("DSH_HOME='/home/ubuntu/.dsh'"), command)
+  assert.match(command, /DSH_REMOTE_GO_OWNED=1/, 'the launch marks itself as plugin-owned (issue #97)')
   assert.match(command, /@deepseek-ai\/dsh@0\.2\.2-rc\.1/)
   assert.match(command, /--profile 'web' --no-open --port 0/)
   assert.match(command, /PATH='\/usr\/bin':"\$PATH"/)
@@ -149,6 +154,10 @@ test('buildBrowserCarrierProbe dumps the profile and only then writes the overla
   assert.ok(script.includes('- id: api-remotes\n  disabled: false'), script)
   assert.ok(script.includes(`${HOST}/remote-go/${BROWSER_CARRIER_PATCH_FILE}`), script)
   assert.ok(script.indexOf('disabled: true') < script.indexOf('cat >'), script)
+  // A failed dump keeps its stderr long enough to report it, then removes both private files (#96).
+  assert.match(script, /profile-dump\.err/)
+  assert.match(script, /tail -n 20 "\$DUMP_ERR"/)
+  assert.match(script, /rm -f "\$DUMP" "\$DUMP_ERR"/)
 })
 
 test('ensureBrowserCarrier reports patched, clear and unknown probes', async () => {
@@ -164,13 +173,23 @@ test('ensureBrowserCarrier reports patched, clear and unknown probes', async () 
     patchPath: `${HOST}/remote-go/${BROWSER_CARRIER_PATCH_FILE}`,
   })
   assert.deepEqual(await ensureBrowserCarrier(ssh, options), { status: 'clear', patchPath: null })
-  assert.deepEqual(await ensureBrowserCarrier(ssh, options), { status: 'unknown', patchPath: null })
+  const notices = []
+  assert.deepEqual(await ensureBrowserCarrier(ssh, { ...options, onNotice: (line) => notices.push(line) }), {
+    status: 'unknown',
+    patchPath: null,
+  })
+  assert.match(notices[0] ?? '', /profile probe failed/)
   const throwing = {
     async exec() {
       throw new Error('no npx')
     },
   }
   assert.deepEqual(await ensureBrowserCarrier(throwing, options), { status: 'unknown', patchPath: null })
+  assert.deepEqual(await ensureBrowserCarrier(throwing, { ...options, onNotice: (line) => notices.push(line) }), {
+    status: 'unknown',
+    patchPath: null,
+  })
+  assert.match(notices[1] ?? '', /probe failed \(no npx\)/)
 })
 
 test('buildStartScript detaches, waits for the readiness line and records the run registry', () => {
@@ -229,6 +248,95 @@ test('startRemoteWeb fails with coded errors when the remote dies or times out',
     () => startRemoteWeb(timeout, { plan: npxPlan(), layout: LAYOUT }),
     (error) => error.code === 'remote-dsh-start-failed',
   )
+})
+
+test('startRemoteWeb names the real start phase and appends the remote npm debug log', async () => {
+  const exited = routedSsh([
+    [/--dump-config/, ok('CLEAR\n')],
+    [/setsid nohup/, ok('PID:777\nEXITED:777\n---LOG---\nnpm warn Unknown user config "allow-scripts".\n')],
+    [/^kill -0/, ok('alive\n')],
+    [/kill -TERM/, ok('STOPPED:777\n')],
+    [
+      /\.npm\/_logs/,
+      ok(
+        'NPM-LOGS:found\nNPM-PATH:/home/u/.npm/_logs/2026-11-27T10_00_00_000Z-debug-0.log\nnpm error code EACCES\nnpm error syscall mkdir\nnpm error path /home/u/.npm/_cacache\n',
+      ),
+    ],
+  ])
+  await assert.rejects(
+    () => startRemoteWeb(exited, { plan: npxPlan(), layout: LAYOUT }),
+    (error) => {
+      assert.equal(error.code, 'remote-dsh-start-failed')
+      // The panel used to say only "did not print a Web URL"; the phase now names what the process did.
+      assert.match(error.detail.zh, /立即退出/)
+      assert.match(error.detail.en, /exited right after launch/)
+      // The npm debug log the user had to read by hand is appended to the technical block.
+      assert.match(error.technical, /npm error code EACCES/)
+      assert.match(error.technical, /npm error path \/home\/u\/\.npm\/_cacache/)
+      return true
+    },
+  )
+  const timeout = routedSsh([
+    [/--dump-config/, ok('CLEAR\n')],
+    [/setsid nohup/, ok('PID:777\nTIMEOUT\n---LOG---\n')],
+    [/^kill -0/, ok('alive\n')],
+    [/kill -TERM/, ok('STOPPED:777\n')],
+    [/\.npm\/_logs/, ok('NPM-LOGS:empty\n')],
+  ])
+  await assert.rejects(
+    () => startRemoteWeb(timeout, { plan: npxPlan(), layout: LAYOUT }),
+    (error) => {
+      assert.match(error.detail.zh, /等待时间内没有打印/)
+      assert.match(error.technical, /no \*-debug-0\.log/)
+      return true
+    },
+  )
+})
+
+test('an unwritable remote npm log directory is its own hint, not another "no URL" line', async () => {
+  const ssh = routedSsh([
+    [/--dump-config/, ok('CLEAR\n')],
+    [/setsid nohup/, ok('PID:777\nEXITED:777\n---LOG---\n')],
+    [/^kill -0/, ok('alive\n')],
+    [/kill -TERM/, ok('STOPPED:777\n')],
+    [/\.npm\/_logs/, ok('NPM-LOGS:unwritable\n')],
+  ])
+  await assert.rejects(
+    () => startRemoteWeb(ssh, { plan: npxPlan(), layout: LAYOUT }),
+    (error) => {
+      assert.equal(error.code, 'remote-dsh-start-failed')
+      assert.ok(
+        error.nextSteps.some((step) => /npm\/_logs 不可写/.test(step.zh)),
+        'the unwritable directory must be named as the reason npm lost its debug log',
+      )
+      assert.match(error.technical, /~\/\.npm\/_logs is not writable/)
+      return true
+    },
+  )
+})
+
+test('the npm-log probe and start-failure phase are pure, bounded parsers', async () => {
+  assert.match(buildNpmLogProbeCommand(), /NPM-LOGS:unwritable/)
+  assert.match(buildNpmLogProbeCommand(), /NPM-PATH:/)
+  assert.deepEqual(parseNpmLogProbe('NPM-LOGS:unwritable\n'), { status: 'unwritable' })
+  assert.deepEqual(parseNpmLogProbe('NPM-LOGS:missing\n'), { status: 'missing' })
+  assert.deepEqual(parseNpmLogProbe('NPM-LOGS:empty\n'), { status: 'empty' })
+  assert.deepEqual(parseNpmLogProbe('NPM-LOGS:found\nNPM-PATH:/home/u/.npm/_logs/x-debug-0.log\nnpm error boom\n'), {
+    status: 'found',
+    path: '/home/u/.npm/_logs/x-debug-0.log',
+    tail: 'npm error boom',
+  })
+  assert.deepEqual(parseNpmLogProbe('garbage'), { status: 'unknown' })
+  const broken = {
+    async exec() {
+      throw new Error('no ssh')
+    },
+  }
+  assert.deepEqual(await readRemoteNpmLogDiagnostics(broken), { status: 'unknown' })
+  assert.equal(startFailurePhase('PID:1\nEXITED:1\n', 3), 'exited')
+  assert.equal(startFailurePhase('PID:1\nTIMEOUT\n', 4), 'timeout')
+  assert.equal(startFailurePhase('LINE:not-a-url\n', 0), 'unparseable')
+  assert.equal(startFailurePhase('ssh: connect to host failed', 255), 'unknown')
 })
 
 test('startRemoteWeb refuses a non-loopback advertised URL', async () => {
@@ -371,6 +479,10 @@ test('foreign DSH detection scans ps, ignores pids and respects DSH_HOME', async
   assert.match(command, /IGNORE=" 111 222 "/)
   assert.match(command, /node\|dsh\|npm\|npx/)
   assert.match(command, /DSH_HOME/)
+  // The plugin's own npx launch carries this env marker (issue #97): without it the scan matches the launch's own
+  // argv + DSH_HOME and could kill the instance it just started.
+  assert.match(command, /DSH_REMOTE_GO_OWNED/)
+  assert.match(command, /OWNED/)
   const stdout = '4242\t/bin/node /home/u/.npm/_npx/x/node_modules/@deepseek-ai/dsh/lib/bin.js --profile web\n'
   const ssh = {
     async exec(got) {

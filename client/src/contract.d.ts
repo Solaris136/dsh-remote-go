@@ -292,6 +292,12 @@ interface CarrierEntry {
   frame?: HTMLIFrameElement
   errorLayer?: CarrierErrorLayer
   loadGuard?: CarrierLoadGuard | null
+  /** The title bridge: the framed SPA's `<title>`, a low-frequency fallback poll, and the guard against the local
+   * SessionTitle effect writing the local title back over the remote one (issue #94). */
+  titleObserver?: MutationObserver | null
+  titlePollTimer?: TimerHandle | null
+  titleNode?: HTMLTitleElement | null
+  parentTitleObserver?: MutationObserver | null
 }
 /** The one-shot "the document never committed" timer behind a framed carrier. */
 interface CarrierLoadGuard {
@@ -596,11 +602,18 @@ interface ConfirmDialogProps {
   onCancel?: () => void
   onConfirm?: () => void
 }
-interface StopRemoteDialogProps extends LocaleProps {
+/** The three link actions that stop or interrupt the remote: one confirmation component, three texts. */
+type HostActionKind = 'stop' | 'restart' | 'disconnect'
+interface HostActionDialogProps extends LocaleProps {
+  kind?: HostActionKind
+  /** The host the action targets; the title and body name it so a multi-host window can never be ambiguous. */
+  hostName?: string
   busy?: boolean
   onConfirm?: () => void
   onCancel?: () => void
 }
+/** Kept as the stop-only wrapper so existing callers (and the docs) keep one named component. */
+type StopRemoteDialogProps = HostActionDialogProps
 /** The label/field wrapper `formRow` and every form uses. */
 interface FieldProps {
   wide?: boolean

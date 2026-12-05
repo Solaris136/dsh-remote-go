@@ -1,6 +1,6 @@
 /** Remote process and reachability primitives: find, stop and probe DSH processes on the remote, plus the one HTTP round-trip that proves the remote UI answers. */
 import http from 'node:http'
-import { TUNNEL_PROBE_TIMEOUT_MS } from './constants.js'
+import { REMOTE_OWNED_ENV, TUNNEL_PROBE_TIMEOUT_MS } from './constants.js'
 import { isPid, messageOf } from './util.js'
 import type { SshPort } from './ssh-port.js'
 
@@ -41,7 +41,13 @@ printf '%s\\n' "$PS_OUT" | while IFS= read -r LINE; do
   case "$COMM" in node|dsh|npm|npx) ;; *) continue ;; esac
   case "$ARGS" in *"@deepseek-ai/dsh"*|*"/bin/dsh "*|*" dsh "*) ;; *) continue ;; esac
   case "$ARGS" in *"ps -eww"*|*"PS_OUT"*|*"IGNORE"*) continue ;; esac
-  ENV_HOME=$(tr '\\0' '\\n' < "/proc/$PID/environ" 2>/dev/null | sed -n 's/^DSH_HOME=//p' | tail -n 1)
+  ENV_TEXT=$(tr '\\0' '\\n' < "/proc/$PID/environ" 2>/dev/null || true)
+  # Every npx launch this plugin performs carries REMOTE_OWNED_ENV, and the marker survives npx into the final node
+  # process. Matching it is the identity check the scan was missing: the plugin's own launch has the same argv and the
+  # same DSH_HOME as a manual DSH, and its pid is only knowable after the registry lands.
+  OWNED=$(printf '%s\\n' "$ENV_TEXT" | sed -n 's/^${REMOTE_OWNED_ENV}=//p' | tail -n 1)
+  [ -n "\${OWNED:-}" ] && continue
+  ENV_HOME=$(printf '%s\\n' "$ENV_TEXT" | sed -n 's/^DSH_HOME=//p' | tail -n 1)
   if [ -n "\${ENV_HOME:-}" ] && [ "$ENV_HOME" != "$HOME/.dsh" ]; then continue; fi
   printf '%s\\t%s\\n' "$PID" "$ARGS"
 done`

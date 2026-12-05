@@ -50,6 +50,116 @@ function webWindow(entry: CarrierEntry): Window | null {
     return null
   }
 }
+/** How often the framed document is re-inspected: the guest SPA can replace its `<title>` on navigation, and an
+ * observer installed on the old node dies with it. One second is invisible to a user and cheap on a static title. */
+const REMOTE_TITLE_POLL_MS = 1000
+/** The parent title the local window had before a remote frame took over; restored when the local page is back. */
+let localTitleBeforeRemote: string | null = null
+/** The one carrier whose guest currently owns the tab title. */
+let titleBridgeEntry: CarrierEntry | null = null
+function documentTitleOf(win: Window | null): string {
+  try {
+    const title = win && win.document ? win.document.title : ''
+    return typeof title === 'string' ? title.trim() : ''
+  } catch (_error) {
+    // swallow-ok: a cross-origin or detached document has no readable title
+    return ''
+  }
+}
+function rememberLocalTitle() {
+  if (localTitleBeforeRemote !== null || typeof document === 'undefined') return
+  localTitleBeforeRemote = typeof document.title === 'string' ? document.title : ''
+}
+/** Hand the tab back to the local page. A local title the shell already restored stays authoritative. */
+function restoreLocalTitle() {
+  const saved = localTitleBeforeRemote
+  localTitleBeforeRemote = null
+  if (saved === null || saved === '' || typeof document === 'undefined' || document.title === saved) return
+  document.title = saved
+}
+/** Copy the guest's title onto the parent document; only the carrier currently filling the window may do so. */
+function syncRemoteTitle(entry: MaybeCarrier) {
+  if (entry === null || entry === undefined || carrierPool.current !== entry.hostId) return
+  const title = documentTitleOf(webWindow(entry))
+  if (title === '' || typeof document === 'undefined' || document.title === title) return
+  document.title = title
+}
+/** Watch the current `<title>` node; a replaced node (SPA document swap) is re-attached by the poll. */
+function attachTitleObserver(entry: CarrierEntry) {
+  const win = webWindow(entry)
+  if (win === null) return
+  let node: HTMLTitleElement | null = null
+  try {
+    node = win.document.querySelector('title')
+  } catch (_error) {
+    // swallow-ok: a document that is navigating away has no readable title yet
+    return
+  }
+  if (!node || entry.titleNode === node) return
+  try {
+    if (entry.titleObserver) entry.titleObserver.disconnect()
+  } catch (_error) {
+    // swallow-ok: disconnecting an observer whose document is gone is a no-op
+  }
+  entry.titleNode = node
+  if (typeof MutationObserver !== 'function') return
+  try {
+    const observer = new MutationObserver(() => syncRemoteTitle(entry))
+    observer.observe(node, { childList: true, subtree: true, characterData: true })
+    entry.titleObserver = observer
+  } catch (_error) {
+    // swallow-ok: observing a node from a disappearing document is an enhancement, the poll still runs
+  }
+}
+/** The local SessionTitle effect keeps writing `document.title` on session changes. While a remote frame owns the
+ * window, every such write is answered by the guest title (compare first, so this cannot loop). */
+function attachParentTitleGuard(entry: CarrierEntry) {
+  entry.parentTitleObserver?.disconnect()
+  if (typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.head) return
+  try {
+    const observer = new MutationObserver(() => syncRemoteTitle(entry))
+    observer.observe(document.head, { childList: true, subtree: true, characterData: true })
+    entry.parentTitleObserver = observer
+  } catch (_error) {
+    // swallow-ok: the head guard is an enhancement; the guest observer still updates the title
+  }
+}
+function stopTitleBridge(entry: MaybeCarrier) {
+  if (entry === null || entry === undefined) return
+  try {
+    entry.titleObserver?.disconnect()
+    entry.parentTitleObserver?.disconnect()
+  } catch (_error) {
+    // swallow-ok: observers whose document is gone cannot be disconnected again
+  }
+  if (entry.titlePollTimer !== null && entry.titlePollTimer !== undefined && typeof clearInterval === 'function') {
+    clearInterval(entry.titlePollTimer)
+  }
+  entry.titleObserver = null
+  entry.parentTitleObserver = null
+  entry.titlePollTimer = null
+  entry.titleNode = null
+  if (titleBridgeEntry === entry) titleBridgeEntry = null
+}
+/** Start (or restart) the bridge for the carrier that now fills the window. */
+function startTitleBridge(entry: MaybeCarrier) {
+  if (entry === null || entry === undefined || entry.kind !== 'web') return
+  if (carrierPool.current !== entry.hostId) return
+  if (titleBridgeEntry !== null && titleBridgeEntry !== entry) stopTitleBridge(titleBridgeEntry)
+  rememberLocalTitle()
+  titleBridgeEntry = entry
+  attachTitleObserver(entry)
+  attachParentTitleGuard(entry)
+  if (entry.titlePollTimer === null || entry.titlePollTimer === undefined) {
+    entry.titlePollTimer = setInterval(() => {
+      attachTitleObserver(entry)
+      syncRemoteTitle(entry)
+    }, REMOTE_TITLE_POLL_MS)
+    // A warm hidden carrier can outlive the visible page in a test or a background tab: never hold the loop open.
+    unrefTimer(entry.titlePollTimer)
+  }
+  syncRemoteTitle(entry)
+}
 function onWebFrameLoad(entry: CarrierEntry) {
   if (entry === null || entry.kind !== 'web') return
   const win = webWindow(entry)
@@ -84,6 +194,8 @@ function onWebFrameLoad(entry: CarrierEntry) {
   }
   hideCarrierError(entry.errorLayer)
   markCarrierReady(entry)
+  // The tab follows the remote session from here on (issue #94); the poll covers a document swap the observer misses.
+  startTitleBridge(entry)
   const installed = installWebCarrier(entry, win)
   if (!installed) scheduleCarrierInstall(entry)
   if (carrierPool.current === entry.hostId) pushGuestHostRow()

@@ -2,6 +2,7 @@
 /** Remove one browser frame: its guard, its last navigation and its root. */
 function disposeWebCarrier(entry: CarrierEntry) {
   stopCarrierInstall(entry)
+  stopTitleBridge(entry)
   if (entry.loadGuard) entry.loadGuard.dispose()
   try {
     entry.frame.src = 'about:blank'
@@ -101,10 +102,16 @@ async function showOverlayNow(hostId: string, options: CarrierShowOptions): Prom
       // swallow-ok: the guest may already be gone; reload is a best-effort retry
     }
   }
-  for (const other of carrierPool.entries) if (other !== entry) other.root.style.display = 'none'
+  for (const other of carrierPool.entries) {
+    if (other === entry) continue
+    other.root.style.display = 'none'
+    // Only the visible frame owns the tab: a warm hidden guest must not rename the local page.
+    if (other.kind === 'web') stopTitleBridge(other)
+  }
   carrierPool.entries = [entry, ...carrierPool.entries.filter((item) => item !== entry)]
   const alreadyShown = carrierPool.current === hostId && entry.root.style.display !== 'none'
   carrierPool.current = hostId
+  if (entry.kind === 'web') startTitleBridge(entry)
   if (alreadyShown) {
     entry.root.style.pointerEvents = ''
     entry.root.style.opacity = ''
@@ -124,8 +131,12 @@ function hideOverlays() {
   carrierPool.wanted = null
   if (carrierPool.current === null) return
   stopHostRowPoll()
-  for (const entry of carrierPool.entries) entry.root.style.display = 'none'
+  for (const entry of carrierPool.entries) {
+    entry.root.style.display = 'none'
+    if (entry.kind === 'web') stopTitleBridge(entry)
+  }
   carrierPool.current = null
+  restoreLocalTitle()
   ownCaptionBand(null, false)
 }
 /** Set by the overlay host: a disposed carrier invalidates the launch URL kept for it. */
@@ -143,6 +154,10 @@ async function disposeCarrier(entry: MaybeCarrier) {
     carrierPool.current = null
     ownCaptionBand(null, false)
   }
+  if (entry.kind === 'web') stopTitleBridge(entry)
+  // The window that filled the page is gone: hand the local title back before the guest teardown (unless another
+  // carrier already restored it).
+  if (wasShown) restoreLocalTitle()
   await entry.backend.dispose(entry)
   // The launch URL for this host is one-shot and its tunnel is gone: keep no copy of it.
   if (typeof onCarrierDisposed === 'function') onCarrierDisposed(entry.hostId)
@@ -168,6 +183,9 @@ async function closeCarrier(hostId: string) {
 async function closeOverlay() {
   stopHostRowPoll()
   const hosts = carrierPool.entries.map((entry) => entry.hostId)
+  // Closing the whole window releases every guest, so none of them may keep the tab title (issue #94).
+  for (const entry of carrierPool.entries) if (entry.kind === 'web') stopTitleBridge(entry)
+  restoreLocalTitle()
   carrierPool.current = null
   ownCaptionBand(null, false)
   if (captionStateWatcher !== null) {

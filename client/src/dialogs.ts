@@ -390,20 +390,55 @@ function ConfirmDialog(props: ConfirmDialogProps) {
   )
 }
 
-/** The confirmation for the destructive stop action: what happens, and what survives. */
-function StopRemoteDialog(props: StopRemoteDialogProps) {
+/** One table, three texts: the confirmation for every link action that interrupts or stops the remote. */
+type HostActionCopy = { title: DictKey; body: DictKey; confirm: DictKey; busy: DictKey; testId: string; prefix: string }
+const HOST_ACTION_DIALOGS: Record<HostActionKind, HostActionCopy> = {
+  stop: {
+    title: 'stopRemoteTitle',
+    body: 'stopRemoteBody',
+    confirm: 'stopRemoteConfirm',
+    busy: 'stopRemoteBusy',
+    testId: 'stop-remote-dialog',
+    prefix: 'stop-remote',
+  },
+  restart: {
+    title: 'restartRemoteTitle',
+    body: 'restartRemoteBody',
+    confirm: 'restartRemoteConfirm',
+    busy: 'restartRemoteBusy',
+    testId: 'restart-remote-dialog',
+    prefix: 'restart-remote',
+  },
+  disconnect: {
+    title: 'disconnectRemoteTitle',
+    body: 'disconnectRemoteBody',
+    confirm: 'disconnectRemoteConfirm',
+    busy: 'disconnectRemoteBusy',
+    testId: 'disconnect-dialog',
+    prefix: 'disconnect',
+  },
+}
+/** The one destructive confirmation: it names the host and spells out what each action does to the remote. */
+function HostActionDialog(props: HostActionDialogProps) {
   const t = translatorOf(props)
+  const kind = props.kind && HOST_ACTION_DIALOGS[props.kind] ? props.kind : 'stop'
+  const spec = HOST_ACTION_DIALOGS[kind]
+  const rawName = typeof props.hostName === 'string' ? props.hostName.trim() : ''
+  const name = rawName === '' ? t('thisHost') : rawName
   const busy = props.busy === true
   return h(ConfirmDialog, {
-    title: t('stopRemoteTitle'),
-    body: t('stopRemoteBody'),
-    confirmLabel: busy ? t('stopRemoteBusy') : t('stopRemoteConfirm'),
+    title: t(spec.title, { name }),
+    body: t(spec.body, { name }),
+    confirmLabel: busy ? t(spec.busy) : t(spec.confirm),
     cancelLabel: t('cancel'),
     busy,
-    testId: 'stop-remote-dialog',
-    confirmTestId: 'stop-remote-confirm',
-    cancelTestId: 'stop-remote-cancel',
+    testId: spec.testId,
+    confirmTestId: spec.prefix + '-confirm',
+    cancelTestId: spec.prefix + '-cancel',
     onConfirm: props.onConfirm,
     onCancel: props.onCancel,
   })
+}
+function StopRemoteDialog(props: StopRemoteDialogProps) {
+  return h(HostActionDialog, { ...props, kind: 'stop' })
 }

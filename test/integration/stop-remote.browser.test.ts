@@ -122,12 +122,18 @@ function stopHarness() {
         window.__paint = (hosts) => {
           window.__state = { ...window.__state, hosts }
           root.render(
-            window.React.createElement(plugin.components.HostListView, {
-              // No \`t\`: the component falls back to the plugin's own dictionaries.
+            window.React.createElement(plugin.components.ManageWindow, {
+              // The management window owns the confirmation, as a sibling of its Modal (issue #98). No translator is
+              // passed: the component falls back to the plugin's own dictionaries.
               localeId: 'zh',
+              open: true,
+              view: 'list',
+              host: null,
               state: window.__state,
               loading: false,
               error: null,
+              onClose: () => {},
+              onShowList: () => {},
               onAdd: () => {},
               onRefresh: () => {},
               onOpenSettings: () => {},
@@ -135,7 +141,7 @@ function stopHarness() {
               onDisconnectHost: () => {},
               onReconnectHost: () => {},
               onRestartHost: () => {},
-              onStopRemote: (host) => plugin.api.stopRemote(host.id),
+              onStopRemoteHost: (host) => plugin.api.stopRemote(host.id),
               onEditHost: () => {},
               onDeleteHost: () => {},
               onDiagnoseHost: () => {},
@@ -174,9 +180,9 @@ test('the browser card stops the remote DSH only after a confirmed click', { tim
       await page.click('[data-testid="host-stop-remote"]')
       await waitFor(page, () => document.querySelector('[data-testid="stop-remote-dialog"]') !== null)
       const dialog = await page.$eval('[data-testid="stop-remote-dialog"]', (node) => node.textContent)
-      assert.match(dialog, /关闭远端 DSH？/)
-      assert.match(dialog, /会停止远端进程/)
-      assert.match(dialog, /重连/)
+      assert.match(dialog, /关闭「Test remote」的远端 DSH？/, 'the confirmation names the host')
+      assert.match(dialog, /会停止「Test remote」上的远端 DSH 并断开连接/, 'the body names the consequence')
+      assert.match(dialog, /远端正在进行的任务会被终止/)
       assert.equal(await page.evaluate(() => window.__stopCalls.length), 0, 'opening the dialog must not call the API')
       await page.click('[data-testid="stop-remote-cancel"]')
       await waitFor(page, () => document.querySelector('[data-testid="stop-remote-dialog"]') === null)

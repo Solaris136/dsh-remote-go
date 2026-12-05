@@ -53,6 +53,8 @@ test('buildPreflightCommand pins the exact package, prefixes PATH and streams np
   assert.match(command, /--version/)
   assert.match(command, /PATH='\/opt\/node\/bin':"\$PATH"/)
   assert.match(command, /npm_config_loglevel=http/)
+  // The preflight is one of the plugin's own npx launches too: mark it so a concurrent foreign-DSH scan skips it.
+  assert.match(command, /DSH_REMOTE_GO_OWNED=1/)
 })
 
 test('verifyNpxVersion accepts the exact version, streams output and sets no deadline', async () => {

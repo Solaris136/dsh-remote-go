@@ -141,6 +141,8 @@ export function fakeDocument(options = {}) {
   return {
     body,
     documentElement,
+    head: fakeNode('head'),
+    title: typeof options.title === 'string' ? options.title : '',
     listeners: {},
     ...pageElements(),
     execCommand: options.execCommand,
@@ -152,21 +154,25 @@ export function fakeDocument(options = {}) {
     },
   }
 }
-/** The framed page's own document: enough shape for the injected row and file bridge. */
+/** The framed page's own document: enough shape for the injected row and file bridge (and the title bridge). */
 export function fakeFrameDocument(options = {}) {
   const head = fakeNode('head')
   const body = fakeNode('body')
   const root = fakeNode('div')
+  const titleNode = fakeNode('title')
+  titleNode.textContent = typeof options.title === 'string' ? options.title : ''
   root.id = 'root'
   if (options.noRoot !== true) body.appendChild(root)
   return {
     head,
     body,
+    title: typeof options.title === 'string' ? options.title : '',
     baseURI: options.baseURI || 'http://127.0.0.1:1/dsh-remote-go/remote/h_a/',
     documentElement: fakeNode('html'),
     ...pageElements(),
     execCommand: options.execCommand,
     querySelector(selector) {
+      if (selector === 'title') return titleNode
       if (selector === '#root' || selector === '[data-dsh-root]') return options.noRoot === true ? null : root
       return null
     },

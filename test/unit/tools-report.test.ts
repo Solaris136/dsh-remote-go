@@ -215,6 +215,39 @@ test('a host missing from the snapshot still gets a row, and its connected flag 
   assert.deepEqual(result.host, { id: 'h_prod', label: 'h_prod', state: 'unknown', connected: false })
 })
 
+test('a prototype-method service keeps its `this`, so an unconnected host is a report and not INTERNAL', async () => {
+  // The production service is a class: `diagnose` and `logView` are prototype methods that read `this.init` /
+  // `this.ctx`. Detaching them used to throw "Cannot read properties of undefined (reading 'init')" for exactly the
+  // host that needed the report — one that had just failed to connect.
+  class PrototypeService {
+    constructor() {
+      this.calls = 0
+    }
+    async init() {
+      this.calls += 1
+    }
+    snapshot() {
+      return { hosts: [hostView({ status: 'error', error: { code: 'network', title: null, detail: null } })] }
+    }
+    async diagnose() {
+      await this.init()
+      return makeReport({ summary: 'warning' })
+    }
+    logView() {
+      return makeLogView(makeEntries(2))
+    }
+  }
+  const service = new PrototypeService()
+  const tool = reportTool({ service })
+  const result = await tool.execute({ id: 'h_prod' }, {})
+  assert.equal(result.ok, true)
+  assert.equal(result.error, undefined)
+  assert.deepEqual(result.host, { id: 'h_prod', label: 'prod', state: 'error', connected: false })
+  assert.equal(result.checks.length, 10)
+  assert.equal(result.logs.length, 2)
+  assert.ok(service.calls >= 2, 'both halves must reach the bound instance')
+})
+
 // ---- redaction ---------------------------------------------------------------------------------
 
 test('the projection scrubs the fingerprint, the key path and the token', async () => {

@@ -381,15 +381,17 @@ export function reportTool(options: { service: ToolService; logger?: ToolLogger 
         const id = input.id
         const wanted = selectedParts(input.parts)
         // The two halves are read lazily, so a composition that mounts only one still answers its half: the missing
-        // member is a structured UNSUPPORTED, never a TypeError.
-        const diagnose = service.diagnose
-        const logView = service.logView
-        if (wanted.checks && typeof diagnose !== 'function') return { ok: false, error: unsupported('checks') }
-        if (wanted.logs && typeof logView !== 'function') return { ok: false, error: unsupported('logs') }
+        // member is a structured UNSUPPORTED, never a TypeError. Both are bound to the service on purpose: they are
+        // prototype methods that read `this.ctx` / `this.init`, and a detached copy used to die with
+        // "Cannot read properties of undefined (reading 'init')" exactly when the host was not connected.
+        const diagnose = typeof service.diagnose === 'function' ? service.diagnose.bind(service) : null
+        const logView = typeof service.logView === 'function' ? service.logView.bind(service) : null
+        if (wanted.checks && diagnose === null) return { ok: false, error: unsupported('checks') }
+        if (wanted.logs && logView === null) return { ok: false, error: unsupported('logs') }
         await service.init?.()
         const result: ReportResult = { ok: true, host: hostRow(service, id) }
         let dropped = false
-        if (wanted.checks) {
+        if (wanted.checks && diagnose !== null) {
           // A thrown coded error is this half's unknown-host answer: `serviceError` keeps the code and the bilingual
           // reason, and the catch below logs it once.
           const report = await diagnose(id)
@@ -402,7 +404,7 @@ export function reportTool(options: { service: ToolService; logger?: ToolLogger 
           result.counts = checks.counts
           dropped = checks.dropped
         }
-        if (wanted.logs) {
+        if (wanted.logs && logView !== null) {
           const view = logView(id)
           if (!view) return { ok: false, error: hostNotFound(id) }
           const entries = Array.isArray(view.entries) ? view.entries : []
