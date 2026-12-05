@@ -7,6 +7,31 @@
 本文件记录用户可感知的变更，格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)，日期为 `YYYY-MM-DD`。
 
+## [0.3.3] - 2026-12-05
+
+五个远端体验修复：不新增设置项，协议不变（`API_VERSION` 仍为 `2.12`）。
+
+### 修复
+
+- **关闭 / 重启 / 断开统一到顶层确认**（#98）：三个动作共用一个确认框，标题与正文都带主机名，并分别说明
+  「停止远端进程、终止远端任务」「换新端口重启、终止远端任务」「只断链路、远端继续运行」；确认框渲染为管理
+  窗口的兄弟层，不再是窗口 body 的子节点，因此不会继承 `inert`、叠出第二层遮罩或盖住目标卡片。关闭与重启
+  按钮同时改为危险样式。
+- **外部 DSH 扫描不再误杀插件自己的启动**（#97）：npx 预检、profile 探测与远端启动命令都带
+  `DSH_REMOTE_GO_OWNED` 环境标记并传递给最终 node 进程；外部 DSH 扫描据此跳过插件拉起的实例，避免把刚启动、
+  尚未写入注册表的进程当成手工 DSH 停止。
+- **启动失败给出真因**（#96）：失败文案区分「进程启动后立即退出」「等待超时仍未打印地址」「已启动但地址不可
+  识别」；读取远端 `~/.npm/_logs` 最新 `*-debug-0.log` 尾部并入技术详情，目录不可写时单独提示；profile 探测
+  失败从 debug 提升为可见警告，并带回探测的 stderr。
+- **未连接主机的体检报告不再崩溃**（#95）：`remote_host_report` 之前把服务方法解绑后调用，主机未连接时在
+  `this.init` 上抛 `Cannot read properties of undefined`；现在方法绑定到服务实例，报告正常返回检查项与日志。
+- **整窗停留在远端时窗口标题跟随远端**（#94）：同源 iframe 的 `<title>` 变化会同步到父页面，并加父标题守卫，
+  防止本地会话标题在远端接管期间覆盖；切回「本地」或关闭窗口时恢复原本地标题，低频轮询兜住 SPA 换文档。
+
+### 变更
+
+- 无协议、设置项或发布物布局变化。
+
 ## [0.3.2] - 2026-11-23
 
 弱网稳定性补丁：不新增设置项，也不改协议（`API_VERSION` 仍为 `2.12`）。这一版让连接在丢包、高延迟和短暂中断的
@@ -424,7 +449,8 @@
   命令模板，下载校验 SHA-256。
 - **脱敏**：诊断导出默认屏蔽 token、密码、私钥与家目录。
 
-[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.0

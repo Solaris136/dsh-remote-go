@@ -9,7 +9,7 @@ export const PLUGIN_ID = 'dsh-remote-go'
 /** Environment marker every DSH process this plugin launches carries, so the foreign-process scan can tell the
  * plugin's own npx launch apart from a manual `dsh` (issue #97). It is inherited through npx into the final node. */
 export const REMOTE_OWNED_ENV = 'DSH_REMOTE_GO_OWNED'
-export const PLUGIN_VERSION = '0.3.2'
+export const PLUGIN_VERSION = '0.3.3'
 export const MIN_DSH_VERSION = '0.2.2-rc.3'
 export const API_VERSION = '2.12'
 export const DEFAULT_KEY_PATH = '~/.ssh/id_rsa'
