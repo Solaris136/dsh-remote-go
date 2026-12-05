@@ -312,6 +312,7 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
         profile,
         timeoutMs: REMOTE_START_TIMEOUT_MS,
         onLine: (line) => log('debug', `remote: ${line}`),
+        onNotice: (line) => log('warn', line),
       })
       log('info', `remote DSH started: pid ${webInfo.pid ?? '?'}, port ${webInfo.port}`)
     }

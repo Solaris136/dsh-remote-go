@@ -84,8 +84,14 @@ function HostCard(props: HostCardProps) {
   }
   const iconButton = (testId: string, icon: ReactNode, label: ReactNode, callback: HostCallback, disabled: boolean) =>
     h(IconButton, { icon, label, testId, onClick: fire(callback), disabled })
-  const ghost = (testId: string, label: ReactNode, callback: HostCallback, disabled: boolean, ariaLabel?: string) =>
-    h(Button, { variant: 'ghost', testId, ariaLabel, onClick: fire(callback), disabled }, label)
+  const ghost = (
+    testId: string,
+    label: ReactNode,
+    callback: HostCallback,
+    disabled: boolean,
+    ariaLabel?: string,
+    variant?: string,
+  ) => h(Button, { variant: variant || 'ghost', testId, ariaLabel, onClick: fire(callback), disabled }, label)
   const stripText = meta.strip === 'alert' ? t('errorReason', { detail: reason || t(meta.hint) }) : t(meta.hint)
   const stripDiagnose = h(
     'button',
@@ -157,6 +163,8 @@ function HostCard(props: HostCardProps) {
           props.onRestart,
           linkBusy,
           t('cardRestartName'),
+          // Restart kills the running remote tasks: the same danger treatment as stop, never a silent click.
+          'danger',
         )
       : null,
     stopAvailable
@@ -166,6 +174,7 @@ function HostCard(props: HostCardProps) {
           props.onStopRemote,
           linkBusy,
           t('cardStopRemoteName'),
+          'danger',
         )
       : null,
     meta.retry === true ? ghost('host-reconnect', t('cardReconnect'), props.onReconnect, busy) : null,
@@ -215,22 +224,8 @@ function HostListView(props: HostListViewProps) {
   const visibleHosts = hosts.filter((host) => Boolean(host))
   const connected = hosts.filter((host) => host && host.status === 'connected').length
   const busyHostId = props.busyHostId || null
-  // Stopping a remote DSH is destructive, so the card only confirms; the dialog owns busy until the Host answers.
-  const [pendingStop, setPendingStop] = useState<Partial<HostView> | null>(null)
-  const [stopBusy, setStopBusy] = useState(false)
-  const requestStop = (host: Partial<HostView> | null | undefined) => {
-    if (host) setPendingStop(host)
-  }
-  const confirmStop = () => {
-    if (pendingStop === null || stopBusy) return
-    const host = pendingStop
-    setStopBusy(true)
-    const settle = () => {
-      setStopBusy(false)
-      setPendingStop(null)
-    }
-    Promise.resolve(typeof props.onStopRemote === 'function' ? props.onStopRemote(host) : null).then(settle, settle)
-  }
+  // The destructive confirmations live in ManageWindow, as a sibling of its Modal: the card only asks for the action,
+  // so the dialog can never nest inside the window body and stack a second mask (issue #98).
   const card = (host: Partial<HostView>) =>
     h(HostCard, {
       key: host.id,
@@ -243,7 +238,7 @@ function HostListView(props: HostListViewProps) {
       onDisconnect: props.onDisconnectHost,
       onReconnect: props.onReconnectHost,
       onRestart: props.onRestartHost,
-      onStopRemote: requestStop,
+      onStopRemote: props.onStopRemote,
       onEdit: props.onEditHost,
       onDelete: props.onDeleteHost,
       onDiagnose: props.onDiagnoseHost,
@@ -255,15 +250,7 @@ function HostListView(props: HostListViewProps) {
     h(StatusDot, { status: connected > 0 ? 'connected' : 'idle' }),
     h('span', null, t('summary', { connected, total: hosts.length })),
   )
-  const stopDialog = h(StopRemoteDialog, {
-    key: 'stop-remote:' + (pendingStop ? pendingStop.id : ''),
-    t,
-    busy: stopBusy,
-    onConfirm: confirmStop,
-    onCancel: () => !stopBusy && setPendingStop(null),
-  })
-  const stopDialogNode = pendingStop !== null ? stopDialog : null
-  const body = box('div', 'drg-host-body', summary, visibleHosts.length > 0 ? list : null, stopDialogNode)
+  const body = box('div', 'drg-host-body', summary, visibleHosts.length > 0 ? list : null)
   const retryProps = {
     variant: 'secondary',
     testId: 'live-reconnect',

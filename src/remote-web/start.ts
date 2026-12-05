@@ -1,8 +1,8 @@
 /** Starting the remote DSH web: the launch command, the browser-carrier overlay probe, the detached launch script
  * and the `dsh web:` handshake. A launch that fails after its process started stops that pid. */
 import type { LaunchPlan } from '../bootstrap.js'
-import { DEFAULT_REMOTE_PROFILE, REMOTE_START_TIMEOUT_MS } from '../constants.js'
-import { errors } from '../errors.js'
+import { DEFAULT_REMOTE_PROFILE, REMOTE_OWNED_ENV, REMOTE_START_TIMEOUT_MS } from '../constants.js'
+import { errors, type NpmLogDiagnostics, type RemoteStartFailurePhase } from '../errors.js'
 import { remoteLayout } from '../layout.js'
 import type { RemoteLayout } from '../layout.js'
 import type { SshPort } from '../ssh-port.js'
@@ -52,20 +52,24 @@ export function buildStartCommand(
   const patch = options.patchPath ? `--patch ${shellQuote(options.patchPath)} ` : ''
   const args = `${patch}--profile ${shellQuote(profile)} --no-open --port 0`
   const pathPrefix = plan.start.nodeBinDir ? `PATH=${shellQuote(plan.start.nodeBinDir)}:"$PATH" ` : ''
-  return `env DSH_HOME=${shellQuote(layout.dshHome)} ${pathPrefix}${shellQuote(plan.start.npxPath ?? 'npx')} -y @deepseek-ai/dsh@${normalizeVersion(plan.start.targetVersion)} ${args}`
+  return `env DSH_HOME=${shellQuote(layout.dshHome)} ${REMOTE_OWNED_ENV}=1 ${pathPrefix}${shellQuote(plan.start.npxPath ?? 'npx')} -y @deepseek-ai/dsh@${normalizeVersion(plan.start.targetVersion)} ${args}`
 }
 
 export function buildBrowserCarrierProbe(plan: LaunchPlan, layout: RemoteLayout, profile: string): string {
   const pathPrefix = plan.start.nodeBinDir ? `PATH=${shellQuote(plan.start.nodeBinDir)}:"$PATH" ` : ''
   const dumpFile = shellQuote(`${layout.root}/profile-dump.yml`)
+  const errorFile = shellQuote(`${layout.root}/profile-dump.err`)
   const patchFile = shellQuote(`${layout.root}/${BROWSER_CARRIER_PATCH_FILE}`)
   return `set -u
 umask 077
 mkdir -p ${shellQuote(layout.root)}
 DUMP=${dumpFile}
-if ! env DSH_HOME=${shellQuote(layout.dshHome)} ${pathPrefix}${shellQuote(plan.start.npxPath ?? 'npx')} -y @deepseek-ai/dsh@${normalizeVersion(plan.start.targetVersion)} --profile ${shellQuote(profile)} --dump-config > "$DUMP" 2>/dev/null; then
+DUMP_ERR=${errorFile}
+if ! env DSH_HOME=${shellQuote(layout.dshHome)} ${REMOTE_OWNED_ENV}=1 ${pathPrefix}${shellQuote(plan.start.npxPath ?? 'npx')} -y @deepseek-ai/dsh@${normalizeVersion(plan.start.targetVersion)} --profile ${shellQuote(profile)} --dump-config > "$DUMP" 2>"$DUMP_ERR"; then
   echo "DUMP-FAILED"
-  rm -f "$DUMP"
+  # The probe failure used to be a debug line with no reason: hand its stderr back so the warning names it (#96).
+  tail -n 20 "$DUMP_ERR" 2>/dev/null || true
+  rm -f "$DUMP" "$DUMP_ERR"
   exit 0
 fi
 if grep -A6 'id: api-remotes' "$DUMP" | grep -q 'disabled: true'; then
@@ -76,12 +80,19 @@ DSH_REMOTE_GO_PATCH
 else
   echo "CLEAR"
 fi
-rm -f "$DUMP"`
+rm -f "$DUMP" "$DUMP_ERR"`
 }
 
 export async function ensureBrowserCarrier(
   ssh: SshPort,
-  options: { plan: LaunchPlan; layout: RemoteLayout; profile: string; onLine?: (line: string) => void },
+  options: {
+    plan: LaunchPlan
+    layout: RemoteLayout
+    profile: string
+    onLine?: (line: string) => void
+    /** A probe failure is user-relevant: a profile dump can fail exactly when the launch will (issue #96). */
+    onNotice?: (line: string) => void
+  },
 ): Promise<BrowserCarrierResult> {
   try {
     const result = await ssh.exec(buildBrowserCarrierProbe(options.plan, options.layout, options.profile), {
@@ -96,11 +107,11 @@ export async function ensureBrowserCarrier(
       options.onLine?.('browser carrier: api-remotes is enabled by the profile')
       return { status: 'clear', patchPath: null }
     }
-    options.onLine?.(`browser carrier: profile probe failed (${headTail(result.stdout + result.stderr, 300)})`)
+    options.onNotice?.(`browser carrier: profile probe failed (${headTail(result.stdout + result.stderr, 300)})`)
     return { status: 'unknown', patchPath: null }
   } catch (error) {
     // swallow-ok: launching without the overlay keeps the start error (missing profile, npx failure)
-    options.onLine?.(`browser carrier: probe failed (${messageOf(error)})`)
+    options.onNotice?.(`browser carrier: probe failed (${messageOf(error)})`)
     return { status: 'unknown', patchPath: null }
   }
 }
@@ -166,6 +177,64 @@ export function parseLaunchedPid(text: unknown): LaunchedPid {
   return started ? { pid: Number(started[1]), port: 0 } : { pid: 0, port: 0 }
 }
 
+/** The newest remote npm debug log, or the one reason it cannot be read. Never throws: a diagnostic read failing must
+ * not replace the start failure that asked for it. */
+export async function readRemoteNpmLogDiagnostics(
+  ssh: SshPort,
+  options: { timeoutMs?: number } = {},
+): Promise<NpmLogDiagnostics> {
+  try {
+    const result = await ssh.exec(buildNpmLogProbeCommand(), {
+      timeoutMs: options.timeoutMs ?? 8_000,
+      maxBytes: 64_000,
+    })
+    if (result.code !== 0) return { status: 'unknown' }
+    return parseNpmLogProbe(result.stdout)
+  } catch {
+    // swallow-ok: the npm log is best-effort evidence; the start error still carries its launch output
+    return { status: 'unknown' }
+  }
+}
+
+/** The remote-side probe: prove whether `~/.npm/_logs` is writable, then hand back the newest debug log's tail. */
+export function buildNpmLogProbeCommand(): string {
+  return `set -u
+LOG_DIR="$HOME/.npm/_logs"
+if [ ! -d "$LOG_DIR" ]; then echo "NPM-LOGS:missing"; exit 0; fi
+PROBE="$LOG_DIR/.dsh-remote-go-probe.$$"
+if ! (: > "$PROBE") 2>/dev/null; then echo "NPM-LOGS:unwritable"; exit 0; fi
+rm -f "$PROBE" 2>/dev/null || true
+LATEST=$(ls -1t "$LOG_DIR"/*-debug-0.log 2>/dev/null | head -n 1)
+if [ -z "$LATEST" ]; then echo "NPM-LOGS:empty"; exit 0; fi
+echo "NPM-LOGS:found"
+echo "NPM-PATH:$LATEST"
+tail -n 40 "$LATEST" 2>/dev/null || true`
+}
+
+export function parseNpmLogProbe(stdout: unknown): NpmLogDiagnostics {
+  const text = String(stdout ?? '')
+  const status = /^NPM-LOGS:(missing|empty|unwritable|found)$/m.exec(text)?.[1]
+  if (status === undefined) return { status: 'unknown' }
+  if (status !== 'found') return { status: status as NpmLogDiagnostics['status'] }
+  const result: NpmLogDiagnostics = { status: 'found' }
+  const path = /^NPM-PATH:(.+)$/m.exec(text)?.[1]?.trim()
+  if (path) result.path = path
+  const bodyStart = text.search(/^NPM-PATH:.*$/m)
+  const body = bodyStart < 0 ? '' : text.slice(text.indexOf('\n', bodyStart) + 1).trim()
+  const tail = headTail(body, 4_000).trim()
+  if (tail !== '') result.tail = tail
+  return result
+}
+
+/** Which failure the launch script proved: it exited, it waited out the window, or it started without a usable URL. */
+export function startFailurePhase(text: unknown, code?: number): RemoteStartFailurePhase {
+  const value = String(text ?? '')
+  if (/(?:^|\n)EXITED:\d+/.test(value) || code === 3) return 'exited'
+  if (/(?:^|\n)TIMEOUT(?:\n|$)/.test(value) || code === 4) return 'timeout'
+  if (code === 0 || /(?:^|\n)(?:DONE|LINE):/.test(value)) return 'unparseable'
+  return 'unknown'
+}
+
 export async function startRemoteWeb(
   ssh: SshPort,
   options: {
@@ -175,11 +244,19 @@ export async function startRemoteWeb(
     profile?: string
     timeoutMs?: number
     onLine?: (line: string) => void
+    /** A user-visible warning (currently the browser-carrier probe): failures there are not debug noise. */
+    onNotice?: (line: string) => void
   },
 ): Promise<StartedRemoteWeb> {
   const layout = options.layout ?? remoteLayout(options.home)
   const profile = options.profile ?? options.plan.profile ?? DEFAULT_REMOTE_PROFILE
-  const carrier = await ensureBrowserCarrier(ssh, { plan: options.plan, layout, profile, onLine: options.onLine })
+  const carrier = await ensureBrowserCarrier(ssh, {
+    plan: options.plan,
+    layout,
+    profile,
+    onLine: options.onLine,
+    onNotice: options.onNotice,
+  })
   const startCommand = buildStartCommand(options.plan, layout, { profile, patchPath: carrier.patchPath })
   const script = buildStartScript(startCommand, layout, {
     waitSeconds: Math.ceil((options.timeoutMs ?? REMOTE_START_TIMEOUT_MS) / 1000),
@@ -201,25 +278,34 @@ export async function startRemoteWeb(
   // The launch script prints its pid before it waits, so a failure can still stop what it started.
   const combined = `${result.stdout}\n${result.stderr}`
   const launched = parseLaunchedPid(combined)
-  const failed = async (error: unknown): Promise<unknown> => {
-    if (isPid(launched.pid)) {
-      let alive = false
-      try {
-        alive = await remotePidAlive(ssh, launched.pid)
-      } catch {
-        // swallow-ok: an unreadable liveness check means "cannot prove it is ours", so no signal
-      }
-      if (alive) {
-        const stopped = await stopRemoteWeb(ssh, layout, { pid: launched.pid })
-        const outcome = stopped.ok === true ? 'it was stopped' : 'it could not be stopped'
-        options.onLine?.(`start failed after pid ${launched.pid} was launched; ${outcome}`)
-      }
+  /** Stop what this launch started before its error surfaces: a failed start must not leave an orphan behind. */
+  const stopLaunched = async (): Promise<void> => {
+    if (!isPid(launched.pid)) return
+    let alive = false
+    try {
+      alive = await remotePidAlive(ssh, launched.pid)
+    } catch {
+      // swallow-ok: an unreadable liveness check means "cannot prove it is ours", so no signal
     }
+    if (alive) {
+      const stopped = await stopRemoteWeb(ssh, layout, { pid: launched.pid })
+      const outcome = stopped.ok === true ? 'it was stopped' : 'it could not be stopped'
+      options.onLine?.(`start failed after pid ${launched.pid} was launched; ${outcome}`)
+    }
+  }
+  const failed = async (error: unknown): Promise<unknown> => {
+    await stopLaunched()
     return error
   }
-  if (result.code !== 0) throw await failed(errors.remoteDshStartFailed(headTail(combined, 1500)))
+  /** A start failure: stop the pid, then read the npm debug log so the panel carries the real cause (issue #96). */
+  const failStart = async (phase: RemoteStartFailurePhase): Promise<unknown> => {
+    await stopLaunched()
+    const npm = await readRemoteNpmLogDiagnostics(ssh)
+    return errors.remoteDshStartFailed(headTail(combined, 1500), { phase, npm })
+  }
+  if (result.code !== 0) throw await failStart(startFailurePhase(combined, result.code))
   const parsed = parseWebLine(combined)
-  if (!parsed) throw await failed(errors.remoteDshStartFailed(headTail(combined, 1500)))
+  if (!parsed) throw await failStart(startFailurePhase(combined, result.code))
   if (!isLoopbackHost(parsed.host)) {
     throw await failed(
       errors.remoteUiUnreachable({

@@ -271,6 +271,11 @@ test(
         if (await page.$('[data-testid="manage-window"]')) await escape()
         await page.waitForFunction(() => !document.querySelector('[data-testid="manage-window"]'), { timeout: 5000 })
       }
+      /** Restart now asks first (issue #98); every test that clicks the card confirms the named dialog. */
+      const confirmRestart = async () => {
+        await page.waitForSelector('[data-testid="restart-remote-dialog"]', { visible: true, timeout: 5000 })
+        await page.click('[data-testid="restart-remote-confirm"]')
+      }
       /** Publish a state frame with one host patched, the way a running Host reports progress. */
       const patchHost = (hostId, patch) =>
         page.evaluate(
@@ -363,14 +368,19 @@ test(
       })
 
       await t.test('the manage window can confirm stopping its remote DSH', async () => {
-        // The confirmation renders inside the management window: while it is on top the hosting layer gets `inert`, and
-        // nested dialog inherited that, so every button and backdrop accepted no input (the window read as frozen).
+        // The confirmation is a sibling of the management Modal, not a body child. A nested copy used to inherit the
+        // host layer's `inert` and stack a second mask over the card it was asking about.
         await openManage()
+        assert.match(
+          await page.$eval('[data-testid="host-stop-remote"]', (node) => node.className),
+          /drg-btn-danger/,
+          'stopping a remote DSH is a destructive action',
+        )
         await page.click('[data-testid="host-card"][data-host-id="h_a"] [data-testid="host-stop-remote"]')
         await page.waitForSelector('[data-testid="stop-remote-dialog"]', { visible: true, timeout: 5000 })
         const nested = await page.evaluate(() => {
-          const button = document.querySelector('[data-testid="stop-remote-confirm"]')
           const dialog = document.querySelector('[data-testid="stop-remote-dialog"]')
+          const button = document.querySelector('[data-testid="stop-remote-confirm"]')
           const rect = button.getBoundingClientRect()
           const at = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
           const inertAncestors = []
@@ -379,12 +389,26 @@ test(
             if (node.hasAttribute('inert')) inertAncestors.push(node.className)
             node = node.parentElement
           }
-          return { inertAncestors, hitTest: Boolean(at && at.closest('[data-testid="stop-remote-confirm"]')) }
+          return {
+            inertAncestors,
+            hitTest: Boolean(at && at.closest('[data-testid="stop-remote-confirm"]')),
+            // The confirmation layer is a direct child of the management window, not a body child of its Modal.
+            insideManageBody: Boolean(dialog.closest('.drg-modal-body')),
+            layerParent:
+              dialog.parentElement && dialog.parentElement.parentElement
+                ? dialog.parentElement.parentElement.className
+                : '',
+            text: dialog.textContent,
+          }
         })
         assert.deepEqual(nested.inertAncestors, [], 'the confirmation must not sit inside an inert layer')
+        assert.equal(nested.insideManageBody, false, 'the confirmation must not be a body child of the window Modal')
+        assert.equal(nested.layerParent, 'drg-manage-window', 'the confirmation layer is a sibling of the Modal')
         assert.equal(nested.hitTest, true, 'the confirmation button must receive the click')
+        assert.match(nested.text, /关闭「host-a」的远端 DSH？/, 'the confirmation names the host')
+        assert.match(nested.text, /远端正在进行的任务会被终止/, 'the body says the remote tasks are terminated')
 
-        // The hosting layer is no longer inert, so the nested backdrop shields the window below from card actions.
+        // Its backdrop shields the window below: a click outside the dialog closes it and reaches no card action.
         const behind = await page.evaluate(() => {
           const card = document
             .querySelector('[data-testid="host-card"][data-host-id="h_a"] [data-testid="host-open"]')
@@ -446,8 +470,15 @@ test(
         })
         await openManage()
 
-        // Restart: the connect window carries the restart title, progress and log.
+        // Restart: the card asks first, then the connect window carries the restart title, progress and log.
         await page.click('[data-testid="host-card"][data-host-id="h_a"] [data-testid="host-restart"]')
+        await page.waitForSelector('[data-testid="restart-remote-dialog"]', { visible: true, timeout: 5000 })
+        assert.match(
+          await page.$eval('[data-testid="restart-remote-dialog"]', (node) => node.textContent),
+          /重启「host-a」的远端 DSH？/,
+          'restart must confirm and name the host',
+        )
+        await page.click('[data-testid="restart-remote-confirm"]')
         await page.waitForFunction(() => window.__calls.some((call) => /\/restart$/.test(call.url)), { timeout: 5000 })
         await patchHost('h_a', {
           status: 'connecting',
@@ -1165,6 +1196,7 @@ test(
           page.evaluate(() => document.querySelectorAll('[data-testid="connect-log-line"]').length)
         await openManage()
         await page.click('[data-testid="host-card"][data-host-id="h_a"] [data-testid="host-restart"]')
+        await confirmRestart()
         await page.waitForFunction(() => window.__calls.some((call) => /\/restart$/.test(call.url)), { timeout: 5000 })
         await patchHost('h_a', { status: 'connecting', phase: 'ssh', progress: { code: 'ssh-connecting' }, logs: [] })
         await page.waitForSelector('[data-testid="connect-log"]', { timeout: 5000 })
@@ -1254,6 +1286,7 @@ test(
         const line = { seq: 7, at: new Date().toISOString(), level: 'info', phase: 'ssh', message: 'from the snapshot' }
         await openManage()
         await page.click('[data-testid="host-card"][data-host-id="h_a"] [data-testid="host-restart"]')
+        await confirmRestart()
         await page.waitForFunction(() => window.__calls.some((call) => /\/restart$/.test(call.url)), { timeout: 5000 })
         // A failed connection's connect window carries a retry control, and its retry is a real `GET /state`.
         await patchHost('h_a', {

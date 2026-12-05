@@ -233,6 +233,15 @@ function plain(code: ErrorCode): (detail?: BilingualText, options?: RemoteGoErro
   return (detail: BilingualText = { ...row.detail }, options?: RemoteGoErrorOptions) =>
     fail(code, detail, row.steps, options)
 }
+/** What a failed remote start can prove about the process, so the client text names the real fault instead of repeating
+ * npm's generic fallback lines: the process exited, waited too long, or started but never printed a usable URL. */
+export type RemoteStartFailurePhase = 'exited' | 'timeout' | 'unparseable' | 'unknown'
+/** The newest remote npm debug log, or the one reason it cannot be read. `unknown` means the probe itself failed. */
+export interface NpmLogDiagnostics {
+  status: 'found' | 'missing' | 'empty' | 'unwritable' | 'unknown'
+  path?: string
+  tail?: string
+}
 export const errors = {
   network: plain('network'),
   auth: plain('auth'),
@@ -263,23 +272,62 @@ export const errors = {
   remoteDshMissing: plain('remote-dsh-missing'),
   nodeInstallFailed: plain('remote-node-install-failed'),
   remoteDshRunning: plain('remote-dsh-running'),
-  remoteDshStartFailed: (tail: string) =>
-    fail(
-      'remote-dsh-start-failed',
-      say(
-        '远端 DSH 进程没有成功打印 Web 地址，可能启动即失败。',
-        'The remote DSH process did not print its Web URL; startup likely failed.',
-      ),
-      [
-        ['查看诊断里的远端日志尾部', 'Inspect the remote log tail in diagnostics'],
-        ['确认远端磁盘空间与端口可用', 'Check remote disk space and usable ports'],
-        [
-          '重试一次，若仍失败可手动在远端验证 `dsh --profile web --no-open`',
-          'Retry, or verify `dsh --profile web --no-open` manually on the remote host',
-        ],
-      ],
-      { technical: tail },
-    ),
+  remoteDshStartFailed: (tail: string, details: { phase?: RemoteStartFailurePhase; npm?: NpmLogDiagnostics } = {}) => {
+    const phase = details.phase ?? 'unknown'
+    const npm = details.npm ?? { status: 'unknown' }
+    const summary =
+      phase === 'exited'
+        ? say(
+            '远端 DSH 进程启动后立即退出，没有打印 Web 地址。',
+            'The remote DSH process exited right after launch without printing its Web URL.',
+          )
+        : phase === 'timeout'
+          ? say(
+              '远端 DSH 进程在等待时间内没有打印 Web 地址。',
+              'The remote DSH process did not print its Web URL within the wait window.',
+            )
+          : phase === 'unparseable'
+            ? say(
+                '远端 DSH 进程已经启动，但没有打印可识别的 Web 地址。',
+                'The remote DSH process started but never printed a recognizable Web URL.',
+              )
+            : say(
+                '远端 DSH 没有成功打印 Web 地址，启动过程中断。',
+                'The remote DSH did not print its Web URL; the launch did not complete.',
+              )
+    const steps: [string, string][] = []
+    steps.push(['查看下方的启动输出与远端日志尾部', 'Read the launch output and remote log tail below'])
+    if (npm.status === 'unwritable') {
+      steps.push([
+        `远端 ~/.npm/_logs 不可写，npm 无法创建调试日志；检查该目录的权限与空间`,
+        'The remote ~/.npm/_logs is not writable, so npm could not create a debug log; check its permissions and free space',
+      ])
+    } else if (npm.status === 'found') {
+      steps.push([
+        'npm 调试日志已附在技术详情末尾，先看其中的 error 行',
+        'The newest npm debug log is appended to the technical details; read its error lines first',
+      ])
+    } else {
+      steps.push(['核对远端磁盘空间、端口与 npm 可用性', 'Check remote disk space, usable ports and npm availability'])
+    }
+    steps.push([
+      '重试一次，若仍失败可手动在远端验证 `dsh --profile web --no-open`',
+      'Retry, or verify `dsh --profile web --no-open` manually on the remote host',
+    ])
+    // The technical block starts with the launch tail, then appends the npm debug log the panel used to leave on the
+    // remote. The phase lives in the visible detail, so this section stays valid raw process output line by line.
+    const sections = [tail]
+    if (npm.status === 'found') {
+      sections.push(`--- npm log ${npm.path ?? '~/.npm/_logs'} ---`, npm.tail ?? '(empty)')
+    } else if (npm.status === 'unwritable') {
+      sections.push('--- npm log ---', '~/.npm/_logs is not writable; npm could not create a debug log')
+    } else if (npm.status === 'missing') {
+      sections.push('--- npm log ---', '~/.npm/_logs does not exist; npm wrote no debug log')
+    } else if (npm.status === 'empty') {
+      sections.push('--- npm log ---', '~/.npm/_logs has no *-debug-0.log file')
+    }
+    return fail('remote-dsh-start-failed', summary, steps, { technical: sections.join('\n') })
+  },
   remoteUiUnreachable: plain('remote-ui-unreachable'),
   // Kept apart from `remote-ui-unreachable`: here the tunnel may be fine and the process is what is
   // missing, which is what the restart button exists for.
