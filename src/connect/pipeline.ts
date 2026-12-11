@@ -24,6 +24,7 @@ import { LinkCancelled, assertStillWanted, assertTransportOpen, linkTaken } from
 import type { ConnectLogWriter, PhaseWriter } from './guards.js'
 import { PATCHED_CARRIER_NOTE, resolveForeignConflict } from './launch.js'
 import { rememberBound, rememberLaunched } from './ownership.js'
+import { leftoverFromMismatch, leftoverFromStale, resolveLeftoverInstance } from './stale.js'
 import {
   captureFingerprint,
   knownFingerprintsFor,
@@ -252,17 +253,27 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
     layout = layoutForRuntime(runtime)
     // Adopt an instance left by a previous local process before the npx preflight: adoption must not need the registry.
     let webInfo: WebInfo | null = null
+    // A live instance kept on purpose (a remembered choice, or the user's answer): the leftover sweep must not stop it.
+    let keptStalePid = 0
+    // The probe is the only step whose own failure is swallowed: a decision the user has to make must not be reported as
+    // "the adopt check failed" and then silently become a second instance (issue #103).
+    let adoptResult: Awaited<ReturnType<typeof ctx.deps.adopt>> | null = null
     try {
-      const adopted = await ctx.deps.adopt(runtime.ssh, layout, { profile })
-      const adoptedVersion = adopted?.version ? normalizeVersion(adopted.version) : null
+      adoptResult = await ctx.deps.adopt(runtime.ssh, layout, { profile })
+    } catch (error) {
+      log('debug', 'adopt check failed:', messageOf(error))
+    }
+    if (adoptResult?.state === 'adopted') {
+      const adopted = adoptResult.instance
+      const adoptedVersion = adopted.version ? normalizeVersion(adopted.version) : null
       const mismatch = `running remote web version ${adoptedVersion} != ${targetVersion}`
-      if (adopted && (!adoptedVersion || versionsEqual(adoptedVersion, targetVersion))) {
+      if (!adoptedVersion || versionsEqual(adoptedVersion, targetVersion)) {
         webInfo = { ...adopted, logPath: layout.logFile, startedAt: nowIso(), rawLine: '' }
         log('info', `adopted running remote web pid=${adopted.pid} port=${adopted.port}`)
         // Only a launch record proves the process is ours to stop; a re-attached one is merely hosted.
         if (adopted.origin !== 'reattach') await rememberLaunched(ctx, runtime, adopted.pid, layout, profile)
         else await rememberBound(ctx, runtime, adopted.pid, layout, profile, 'reattach')
-      } else if (adopted && adopted.origin !== 'reattach') {
+      } else if (adopted.origin !== 'reattach') {
         log('info', `${mismatch}; stopping it and starting a matching instance`)
         try {
           // The old process owns the same `~/.dsh` profile: leaving it next to the new one would share session files.
@@ -270,13 +281,35 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
         } catch (error) {
           log('warn', 'could not stop the stale remote web:', messageOf(error))
         }
-      } else if (adopted) {
-        log('warn', `${mismatch}, but it was only re-attached; leaving it running`)
       } else {
-        log('debug', 'adopt: no running remote web to reuse')
+        // A hosted instance of another version: this connection cannot adopt it, and starting a second one silently is
+        // exactly the orphan this decision exists to prevent (issue #103).
+        log('warn', `${mismatch}, and it was only re-attached; asking before starting another instance`)
+        const decision = await resolveLeftoverInstance(ctx, runtime, layout, profile, leftoverFromMismatch(adopted))
+        if (decision.action === 'alongside') keptStalePid = adopted.pid
       }
-    } catch (error) {
-      log('debug', 'adopt check failed:', messageOf(error))
+    } else if (adoptResult?.state === 'stale') {
+      const stale = adoptResult.instance
+      // `remotePidAlive` already proved the process exists, so this is "alive but not provable", never "absent".
+      log('warn', `adopt: a live remote web pid=${stale.pid} could not be verified (${stale.reason})`)
+      const decision = await resolveLeftoverInstance(
+        ctx,
+        runtime,
+        layout,
+        profile,
+        leftoverFromStale(stale, targetVersion),
+      )
+      if (decision.action === 'adopted') {
+        const adopted = decision.instance
+        webInfo = { ...adopted, logPath: layout.logFile, startedAt: nowIso(), rawLine: '' }
+        log('info', `adopted running remote web pid=${adopted.pid} port=${adopted.port} after a longer probe`)
+        if (adopted.origin !== 'reattach') await rememberLaunched(ctx, runtime, adopted.pid, layout, profile)
+        else await rememberBound(ctx, runtime, adopted.pid, layout, profile, 'reattach')
+      } else if (decision.action === 'alongside') {
+        keptStalePid = stale.pid
+      }
+    } else if (adoptResult !== null) {
+      log('debug', `adopt: no running remote web to reuse (${adoptResult.reason})`)
     }
     gate()
     if (!webInfo) {
@@ -284,7 +317,9 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
       const leftover = await ctx.deps.readRegistry(runtime.ssh, layout)
       assertStillWanted(ctx, runtime)
       const leftoverPid = Number(leftover?.pid ?? 0)
-      if (leftover?.origin === 'reattach') {
+      if (keptStalePid !== 0 && leftoverPid === keptStalePid) {
+        log('info', `leaving the stale remote web instance alone (pid ${keptStalePid}), as chosen`)
+      } else if (leftover?.origin === 'reattach') {
         log('info', `leaving a re-attached remote web instance alone (pid ${leftoverPid || 'unknown'})`)
       } else if (registryNamesInstance(leftover, layout, profile, leftoverPid)) {
         try {

@@ -1,9 +1,17 @@
-/** The two prompts a connection can pause on (unknown host key, foreign DSH running) and the Client's answers; each
- * settles exactly once. Only the deferred slots and card data live here — the state writes belong to `dispatch.ts`. */
+/** The two prompts a connection can pause on (unknown host key, a remote DSH that needs a decision) and the Client's
+ * answers; each settles exactly once. Only the deferred slots and card data live here — the state writes belong to
+ * `dispatch.ts`. */
 import { errors, toErrorView } from './errors.js'
 import type { PromptCtx } from './context.js'
-import type { HostRuntime, RuntimeFingerprint } from './host-runtime.js'
+import type {
+  ConflictAction,
+  ConflictKind,
+  HostRuntime,
+  RuntimeFingerprint,
+  StaleInstanceView,
+} from './host-runtime.js'
 import type { RemoteProcessRef } from './remote-proc.js'
+import type { StalePolicy } from './settings.js'
 import { dispatch, promptScopeFacts } from './runtime/dispatch.js'
 import type { DispatchCaller, DispatchHost } from './runtime/dispatch.js'
 import type { Event } from './runtime/events.js'
@@ -17,9 +25,10 @@ export interface FingerprintDecision {
   remember?: boolean
   sha256?: string
 }
-/** The Client's answer to the foreign-DSH conflict prompt. */
+/** The Client's answer to the mid-connect prompt: the action, and whether to remember it for this host. */
 export interface ConflictDecision {
   action?: unknown
+  remember?: boolean
 }
 /** The host key a prompt is about; a caller that only saw a fingerprint may omit the type. */
 export interface AdvertisedHostKey {
@@ -40,15 +49,23 @@ export interface PendingHostKey {
   port: number
   resolve: ((accepted: boolean) => void) | null // `createDecision`'s idempotent settle seat
 }
-/** The answers the conflict prompt accepts; anything else is refused as invalid input. */
-export type ConflictAction = 'stop' | 'alongside' | 'cancel'
 /** What the conflict prompt resolves with: the user's choice, or the timeout's own `cancel`. */
 export interface ConflictAnswer {
   action: ConflictAction
   timedOut?: boolean
 }
+/** The card data and the answers of one open prompt: what it asks about, and which buttons it offers. */
+export interface ConflictPromptOptions {
+  kind?: ConflictKind
+  /** The stale instance's facts; only read for `kind: 'stale'`. */
+  stale?: StaleInstanceView | null
+  /** Overrides the kind's default action set (the router only accepts an answer the card actually offered). */
+  actions?: readonly ConflictAction[]
+}
 export interface PendingConflict {
   processes: ReadonlyArray<RemoteProcessRef>
+  kind: ConflictKind
+  actions: ReadonlyArray<ConflictAction>
   resolve: ((answer: ConflictAnswer) => void) | null // idempotent, so a timeout and a late answer cannot both settle
 }
 /** The effect owner of this module: a prompt transition publishes a frame and, for `conflict.answered`, clears the
@@ -224,22 +241,35 @@ export function cancelHostKeyPrompt(runtime: HostRuntime): void {
   runtime.pendingHostKey = null
   if (pending) pending.resolve(false)
 }
-/** Pause the pipeline for a decision about foreign remote processes: a status, a promise, a bounded timeout. */
-export function askConflict(
+/** The answers each kind of prompt offers when the caller does not narrow it: a foreign instance can be stopped or kept
+ * alongside, a live instance this plugin knows is asked about taking over (only when that can still work), terminating
+ * and cancelling. */
+export const CONFLICT_ACTIONS: Record<ConflictKind, readonly ConflictAction[]> = {
+  foreign: ['stop', 'alongside', 'cancel'],
+  stale: ['adopt', 'stop', 'cancel'],
+}
+/** Pause the pipeline for a decision about a remote DSH: a status, a promise, a bounded timeout. */
+export async function askConflict(
   ctx: PromptCtx,
   runtime: HostRuntime,
   processes: RemoteProcessRef[],
+  options: ConflictPromptOptions = {},
 ): Promise<ConflictAnswer> {
+  const kind: ConflictKind = options.kind === 'stale' ? 'stale' : 'foreign'
+  const actions = [...(options.actions ?? CONFLICT_ACTIONS[kind])]
   // The card data is in place before the transition publishes the frame that renders it.
   runtime.conflict = {
     detectedAt: nowIso(),
+    kind,
+    actions,
     processes: processes.slice(0, 20).map((process) => ({
       pid: process.pid,
       command: String(process.command ?? '').slice(0, 400),
     })),
+    stale: options.stale ?? null,
   }
   // A prompt the user never sees (link cancelled just now) must not throw: its refusal is logged, the caller guards.
-  publish(ctx, runtime, { type: 'conflict.pending', count: processes.length }, 'callback')
+  publish(ctx, runtime, { type: 'conflict.pending', count: processes.length, kind }, 'callback')
   const decision = createDecision<ConflictAnswer>(
     ctx.timers.conflictConfirmMs,
     () => ({ action: 'cancel', timedOut: true }),
@@ -258,24 +288,47 @@ export function askConflict(
       if (pendingConflictOf(runtime)?.resolve === decision.settle) runtime.pendingConflict = null
     },
   )
-  runtime.pendingConflict = { processes, resolve: decision.settle }
+  runtime.pendingConflict = { processes, kind, actions, resolve: decision.settle }
   return decision.promise
 }
-export function confirmConflict(runtime: HostRuntime, decision?: ConflictDecision): { ok: boolean } {
+/** Remember the answer for this host so the next connection stops asking (issue #103). Only the stale prompt has a
+ * preference to remember: "keep the manual instance" for a foreign process is already a per-connection fact. */
+async function rememberStalePolicy(
+  ctx: PromptCtx,
+  runtime: HostRuntime,
+  action: ConflictAction,
+): Promise<StalePolicy | null> {
+  if (action !== 'adopt' && action !== 'stop' && action !== 'alongside') return null
+  await ctx.store.patchHost(runtime.id, { stalePolicy: action })
+  runtime.entry = { ...runtime.entry, stalePolicy: action }
+  return action
+}
+export async function confirmConflict(
+  ctx: PromptCtx,
+  runtime: HostRuntime,
+  decision?: ConflictDecision,
+): Promise<{ ok: boolean }> {
   const pending = pendingConflictOf(runtime)
   if (!pending)
     throw reject('conflict', '没有待确认的远端 DSH 冲突。', 'No remote DSH conflict is pending confirmation.')
   const action = decision?.action
-  if (action !== 'stop' && action !== 'alongside' && action !== 'cancel') {
+  if (typeof action !== 'string' || !pending.actions.includes(action as ConflictAction)) {
+    throw reject('conflict', '请选择提示里给出的处理方式。', 'Choose one of the actions the prompt offered.')
+  }
+  // A prompt is answerable only while it is the live one: a timeout, a disconnect or a replacement already settled it.
+  if (runtime.status !== 'conflict-pending') {
     throw reject(
       'conflict',
-      '请选择停止手工实例、与它并存，或取消连接。',
-      'Choose whether to stop the manual instance, keep it alongside, or cancel.',
+      '这个提示已经失效，请在下次连接时重新选择。',
+      'This prompt is no longer active; choose again on the next connection.',
     )
   }
-  // The three-way guard above is the runtime proof; `ConflictDecision.action` is `unknown` on purpose (the Client's
-  // body), and inequality cannot narrow `unknown`, so this assertion only names the type the guard established.
-  pending.resolve({ action } as ConflictAnswer)
+  const remembered =
+    decision?.remember === true ? await rememberStalePolicy(ctx, runtime, action as ConflictAction) : null
+  if (remembered !== null) {
+    ctx.progress.log(runtime, 'info', `stale remote instance: remembering "${remembered}" for this host`)
+  }
+  pending.resolve({ action: action as ConflictAction })
   return { ok: true }
 }
 /** Abandon a pending conflict prompt (teardown): resolving `cancel` makes the stalled `askConflict` call return

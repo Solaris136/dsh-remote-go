@@ -202,6 +202,11 @@ test('buildStartScript detaches, waits for the readiness line and records the ru
   assert.ok(script.includes('"/home/ubuntu/.dsh"'))
   assert.ok(script.includes(`"launch":"${LAUNCH_MARKER}"`), script)
   assert.match(script, /-lt 7/)
+  // 0.3.4: the record also carries the instance's own launch token, so adopting it never depends on the shared log's
+  // last line (issue #103).
+  assert.match(script, /"token":"%s"/)
+  assert.match(script, /TOKEN=\$\(printf '%s' "\$LINE"/)
+  assert.match(script, /case "\$TOKEN" in \*/)
 })
 
 test('startRemoteWeb parses the combined stdout and returns pid/port/token', async () => {
@@ -388,11 +393,9 @@ test('stopRemoteWeb and remoteHttpStatus use tightly scoped shell commands', asy
   assert.ok(ssh.calls.some((command) => command.includes('kill -TERM')))
 })
 
-test('adoptRemoteWeb requires the same dshHome/profile, a live pid, a logged URL and a responsive server', async () => {
+test('adoptRemoteWeb adopts a live same-profile instance from its registry record', async () => {
   const replies = [
-    ok(
-      `{"pid":4242,"port":38123,"version":"${TARGET}","profile":"web","dshHome":"${HOST}","launch":"${LAUNCH_MARKER}"}`,
-    ), // cat registry
+    ok(`${REGISTRY_JSON}\n`), // cat registry
     ok('alive'), // kill -0
     ok('dsh web: http://127.0.0.1:38123/?token=adopted\n'), // grep log
     ok('200'), // curl
@@ -403,12 +406,13 @@ test('adoptRemoteWeb requires the same dshHome/profile, a live pid, a logged URL
     },
   }
   const adopted = await adoptRemoteWeb(ssh, LAYOUT, { profile: 'web' })
-  assert.equal(adopted.pid, 4242)
-  assert.equal(adopted.token, 'adopted')
-  assert.equal(adopted.version, TARGET)
-  assert.equal(adopted.dshHome, HOST)
+  assert.equal(adopted.state, 'adopted')
+  assert.equal(adopted.instance.pid, 4242)
+  assert.equal(adopted.instance.token, 'adopted')
+  assert.equal(adopted.instance.version, TARGET)
+  assert.equal(adopted.instance.dshHome, HOST)
   // A record written by the launch script grants kill rights to the connection that adopts it.
-  assert.equal(adopted.origin, 'launch')
+  assert.equal(adopted.instance.origin, 'launch')
   const reattached = JSON.stringify({
     pid: 4242,
     port: 38123,
@@ -430,22 +434,88 @@ test('adoptRemoteWeb requires the same dshHome/profile, a live pid, a logged URL
     },
   }
   // A re-attached record is hosted, not owned: the adopting connection must not kill it later.
-  assert.equal((await adoptRemoteWeb(reattachedSsh, LAYOUT, { profile: 'web' })).origin, 'reattach')
-  assert.equal(
-    await adoptRemoteWeb(
-      {
-        async exec() {
-          return FAILED
-        },
+  assert.equal((await adoptRemoteWeb(reattachedSsh, LAYOUT, { profile: 'web' })).instance.origin, 'reattach')
+  const absent = await adoptRemoteWeb(
+    {
+      async exec() {
+        return FAILED
       },
-      LAYOUT,
-      { profile: 'web' },
-    ),
-    null,
+    },
+    LAYOUT,
+    { profile: 'web' },
+  )
+  // Nothing to reuse is a value with a reason, not a silent null: the caller logs why it starts a new instance.
+  assert.deepEqual(absent, { state: 'absent', reason: 'no-registry' })
+})
+
+test('adoptRemoteWeb trusts the registry’s own token and port over the shared log tail', async () => {
+  // 0.3.4 records the launch token, so a shared log whose last line belongs to another instance cannot mis-map it.
+  const registry = JSON.stringify({
+    pid: 4242,
+    port: 38123,
+    token: 'regtok',
+    startedAt: '2026-11-16T00:00:00.000Z',
+    profile: 'web',
+    version: TARGET,
+    dshHome: HOST,
+    launch: LAUNCH_MARKER,
+  })
+  const ssh = routedSsh([
+    [REGISTRY_READ, ok(`${registry}\n`)],
+    [/^kill -0 4242/, ok('alive\n')],
+    [LOG_GREP, ok('dsh web: http://127.0.0.1:41234/?token=someone-else\n')],
+    [HTTP_PROBE, ok('401')],
+  ])
+  const adopted = await adoptRemoteWeb(ssh, LAYOUT, { profile: 'web' })
+  assert.equal(adopted.state, 'adopted')
+  assert.equal(adopted.instance.port, 38123)
+  assert.equal(adopted.instance.token, 'regtok')
+  assert.ok(
+    ssh.calls.some((command) => HTTP_PROBE.test(command) && command.includes('38123')),
+    'the registry port is the one probed',
   )
 })
 
-test('adoptRemoteWeb refuses an instance that advertises a non-loopback host', async () => {
+test('adoptRemoteWeb reports a live instance it cannot adopt as stale, never as absent', async () => {
+  // The measured bug (issue #103): a loaded instance answers in 4-6 s while the readiness probe gives up at 5 s.
+  const slow = routedSsh([
+    [REGISTRY_READ, ok(`${REGISTRY_JSON}\n`)],
+    [/^kill -0 4242/, ok('alive\n')],
+    [LOG_GREP, ok('dsh web: http://127.0.0.1:38123/?token=adopted\n')],
+    [HTTP_PROBE, ok('000')],
+  ])
+  const stale = await adoptRemoteWeb(slow, LAYOUT, { profile: 'web' })
+  assert.equal(stale.state, 'stale')
+  assert.equal(stale.instance.pid, 4242)
+  assert.equal(stale.instance.port, 38123)
+  assert.equal(stale.instance.token, 'adopted')
+  assert.equal(stale.instance.reason, 'unresponsive')
+  // The token and port are what the patient take-over retries with.
+  const widened = routedSsh([
+    [REGISTRY_READ, ok(`${REGISTRY_JSON}\n`)],
+    [/^kill -0 4242/, ok('alive\n')],
+    [LOG_GREP, ok('dsh web: http://127.0.0.1:38123/?token=adopted\n')],
+    [HTTP_PROBE, ok('401')],
+  ])
+  const patient = await adoptRemoteWeb(widened, LAYOUT, { profile: 'web', httpTimeoutSec: 15 })
+  assert.equal(patient.state, 'adopted')
+  assert.ok(
+    widened.calls.some((command) => HTTP_PROBE.test(command) && command.includes('--max-time 15')),
+    'a patient take-over widens the readiness deadline',
+  )
+  // A process that is alive but has no usable token is stale too: starting a second instance is the user's decision.
+  const tokenless = routedSsh([
+    [REGISTRY_READ, ok(`${REGISTRY_JSON}\n`)],
+    [/^kill -0 4242/, ok('alive\n')],
+    [LOG_GREP, ok('')],
+  ])
+  const noToken = await adoptRemoteWeb(tokenless, LAYOUT, { profile: 'web' })
+  assert.equal(noToken.state, 'stale')
+  assert.equal(noToken.instance.reason, 'no-token')
+  assert.equal(noToken.instance.port, 38123)
+})
+
+test('adoptRemoteWeb reports a non-loopback advertised host as stale instead of absent', async () => {
   const replies = [
     ok(`${REGISTRY_JSON}\n`),
     ok('alive'),
@@ -458,18 +528,23 @@ test('adoptRemoteWeb refuses an instance that advertises a non-loopback host', a
       return replies.shift() ?? FAILED
     },
   }
-  assert.equal(await adoptRemoteWeb(ssh, LAYOUT, { profile: 'web' }), null)
+  const stale = await adoptRemoteWeb(ssh, LAYOUT, { profile: 'web' })
+  assert.equal(stale.state, 'stale')
+  assert.equal(stale.instance.reason, 'non-loopback')
 })
 
-test('adoptRemoteWeb refuses a registry from another home/profile or an older launch path', async () => {
-  for (const registry of [
-    { pid: 1, port: 2, profile: 'web', dshHome: '/home/ubuntu/.dsh-remote-go/home', launch: LAUNCH_MARKER },
-    { pid: 1, port: 2, profile: 'headless', dshHome: HOST, launch: LAUNCH_MARKER },
-    { pid: 1, port: 2, version: TARGET, launch: LAUNCH_MARKER },
-    { pid: 1, port: 2, profile: 'web', dshHome: HOST, version: TARGET },
+test('adoptRemoteWeb reports a registry from another home/profile or an older launch path as absent', async () => {
+  for (const [registry, reason] of [
+    [
+      { pid: 1, port: 2, profile: 'web', dshHome: '/home/ubuntu/.dsh-remote-go/home', launch: LAUNCH_MARKER },
+      'not-ours',
+    ],
+    [{ pid: 1, port: 2, profile: 'headless', dshHome: HOST, launch: LAUNCH_MARKER }, 'not-ours'],
+    [{ pid: 1, port: 2, version: TARGET, launch: LAUNCH_MARKER }, 'not-ours'],
+    [{ pid: 1, port: 2, profile: 'web', dshHome: HOST, version: TARGET }, 'not-carrier'],
   ]) {
     const ssh = answers(JSON.stringify(registry))
-    assert.equal(await adoptRemoteWeb(ssh, LAYOUT, { profile: 'web' }), null)
+    assert.deepEqual(await adoptRemoteWeb(ssh, LAYOUT, { profile: 'web' }), { state: 'absent', reason })
   }
 })
 
@@ -698,6 +773,7 @@ test('writeRunRegistry writes a shell-quoted record and reports the acknowledgem
   const record = buildRunRegistryRecord({
     pid: 4242,
     port: 41234,
+    token: 'tok_123',
     version: 'v0.2.2-rc.1',
     profile: 'web',
     dshHome: "/home/o'neil/.dsh",
@@ -706,6 +782,7 @@ test('writeRunRegistry writes a shell-quoted record and reports the acknowledgem
   assert.equal(record.launch, LAUNCH_MARKER)
   assert.equal(record.version, TARGET)
   assert.equal(record.origin, 'launch')
+  assert.equal(record.token, 'tok_123')
   assert.equal(buildRunRegistryRecord({ ...record, origin: 'reattach' }).origin, 'reattach')
   const ssh = recordingSsh(() => ok('REGISTRY-WRITTEN\n'))
   const written = await writeRunRegistry(ssh, LAYOUT, record)

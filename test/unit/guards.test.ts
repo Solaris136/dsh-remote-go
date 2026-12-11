@@ -652,10 +652,11 @@ const SESSION_WRITERS = Object.fromEntries(
       ['phase', 'progress'],
       ['runtime/fsm.ts', 'connect-progress.ts'],
     ],
-    // Two action-scoped facts have no event of their own: `alongside` and the unconfirmed restart.
+    // Two action-scoped facts have no event of their own: `alongside` and the unconfirmed restart. `connect/stale.ts`
+    // sets the alongside warning when the user (or a remembered choice) keeps a competing instance (issue #103).
     [
       ['warning', 'warningSource'],
-      ['runtime/fsm.ts', 'connect/launch.ts', 'connect/restart.ts'],
+      ['runtime/fsm.ts', 'connect/launch.ts', 'connect/restart.ts', 'connect/stale.ts'],
     ],
     // The token/teardown plumbing owns the timer block and the link tokens.
     [

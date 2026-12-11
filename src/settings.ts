@@ -14,6 +14,9 @@ import type { SshDestination } from './util.js'
 export type AuthType = 'key' | 'password'
 export type KeepAlive = 'keep' | 'stop' | 'idle'
 export type HostKeyPolicy = 'first-use' | 'strict'
+/** What to do with a live same-profile remote instance the adoption probe could not prove usable: ask every time
+ * (default), or reuse a remembered answer so connecting never stops on a question (issue #103). */
+export type StalePolicy = 'ask' | 'adopt' | 'stop' | 'alongside'
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug'
 export type Language = 'auto' | 'zh' | 'en'
 
@@ -67,6 +70,7 @@ export interface HostEntry {
   idleMinutes: number
   autoReconnect: boolean
   hostKeyPolicy: HostKeyPolicy
+  stalePolicy: StalePolicy
   pinnedFingerprint: string | null
   createdAt: string
   updatedAt: string
@@ -204,6 +208,8 @@ export function sanitizeHostEntry(
     ['first-use', 'strict'],
     existing?.hostKeyPolicy ?? settings.hostKeyPolicy,
   )
+  // A remembered stale answer can be reset from the host editor; an unknown value falls back to asking.
+  const stalePolicy = oneOf(raw.stalePolicy, ['ask', 'adopt', 'stop', 'alongside'], existing?.stalePolicy ?? 'ask')
   return {
     // A malformed or over-long id is never echoed: an id names the secrets entry, the proxy route
     // and the client's host link, so only the shape this plugin issues is accepted.
@@ -218,6 +224,7 @@ export function sanitizeHostEntry(
     idleMinutes: numberIn(raw.idleMinutes ?? existing?.idleMinutes, 1, 24 * 60, DEFAULT_IDLE_MINUTES),
     autoReconnect: boolean(raw.autoReconnect, existing?.autoReconnect ?? settings.autoReconnect.enabled),
     hostKeyPolicy,
+    stalePolicy,
     pinnedFingerprint:
       typeof raw.pinnedFingerprint === 'string' && raw.pinnedFingerprint.startsWith('SHA256:')
         ? raw.pinnedFingerprint

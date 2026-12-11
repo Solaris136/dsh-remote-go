@@ -3,10 +3,10 @@ import { versionParity } from './version.js'
 import { connectLogTail, connectLogVisible } from './connect-log.js'
 import type { BilingualText } from './util.js'
 import type { ErrorView } from './errors.js'
-import type { KeepAlive, HostKeyPolicy } from './settings.js'
+import type { KeepAlive, HostKeyPolicy, StalePolicy } from './settings.js'
 import type { ConnectLogTailItem } from './connect-log.js'
 import type { ConnectProgressState } from './connect-progress.js'
-import type { HostRuntime, RemoteRuntime, RuntimeFingerprint } from './host-runtime.js'
+import type { ConflictView, HostRuntime, RemoteRuntime, RuntimeFingerprint } from './host-runtime.js'
 import type { VersionParity } from './version.js'
 export interface HostViewContext {
   passwordStorageAvailable: boolean
@@ -34,7 +34,7 @@ export interface HostView {
   progress: ConnectProgressState | null
   error: ErrorView | null
   warning: BilingualText | null
-  conflict: unknown
+  conflict: ConflictView | null
   fingerprint: RuntimeFingerprint | null
   logs: ConnectLogTailItem[]
   /** The log cursor this tail ends at (attempt plus newest `seq`), for aligning a merge and for older Hosts. */
@@ -45,6 +45,8 @@ export interface HostView {
   idleMinutes: number
   autoReconnect: boolean
   hostKeyPolicy: HostKeyPolicy
+  /** The remembered answer for a live remote instance the adoption probe could not prove (`ask` by default). */
+  stalePolicy: StalePolicy
   lastOpenedAt: string | null
   createdAt: string
   updatedAt: string
@@ -89,6 +91,12 @@ export function hostView(runtime: HostRuntime, ctx: HostViewContext, options: Ho
     idleMinutes: entry.idleMinutes,
     autoReconnect: entry.autoReconnect,
     hostKeyPolicy: entry.hostKeyPolicy,
+    // `hosts.json` is read as written (an entry saved before 0.3.4 has no field), so the view always spells the default
+    // the pipeline also applies: "ask".
+    stalePolicy:
+      entry.stalePolicy === 'adopt' || entry.stalePolicy === 'stop' || entry.stalePolicy === 'alongside'
+        ? entry.stalePolicy
+        : 'ask',
     lastOpenedAt: entry.lastOpenedAt,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,

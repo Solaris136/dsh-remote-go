@@ -761,6 +761,22 @@ describe('fsm: golden event sequences (§6.2 risk 1)', () => {
     assert.deepEqual(patches(answered), ['clear-conflict'])
   })
 
+  test('a stale-instance prompt names its own progress code and accepts taking over', () => {
+    const step = (state, payload, scope) => transition(state, payload, scopeOf(scope))
+    const connecting = stateOf({ status: 'connecting', desired: 'connected', activity: 'connect' })
+    const pending = step(connecting, { type: 'conflict.pending', count: 1, kind: 'stale' }, { promptsPending: false })
+    assert.equal(pending.state.status, 'conflict-pending')
+    // The card text differs from the manual-DSH conflict: the user is deciding about an instance this plugin started.
+    assert.deepEqual(pending.state.progress, { code: 'remote-dsh-stale', params: { count: 1 } })
+    const adopted = step(pending.state, { type: 'conflict.answered', action: 'adopt' }, { promptsPending: true })
+    assert.equal(adopted.state.status, 'connecting')
+    // Adopting is not a refusal: no automatic retry may be suppressed and the card is cleared.
+    assert.equal(adopted.state.connectCancelled, false)
+    assert.deepEqual(patches(adopted), ['clear-conflict'])
+    const cancelled = step(pending.state, { type: 'conflict.answered', action: 'cancel' }, { promptsPending: true })
+    assert.equal(cancelled.state.connectCancelled, true)
+  })
+
   test('a cancelled connect ends disconnected without keeping the remote', () => {
     const connecting = stateOf({ status: 'connecting', desired: 'connected', activity: 'connect', error: ERROR_VIEW })
     const cancelled = next(connecting, 'connect.cancelled')

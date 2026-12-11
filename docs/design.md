@@ -182,7 +182,7 @@
 | status | 含义 |
 |---|---|
 | `unconfigured` / `disconnected` / `error` | 尚未连接过 / 断线可重连 / 连接、认证或服务失败 |
-| `connecting` / `fingerprint-pending` / `conflict-pending` | 连接中（配合 phase / progress）/ 等待确认主机指纹 / 远端已有手工启动的 DSH，等待用户选择 |
+| `connecting` / `fingerprint-pending` / `conflict-pending` | 连接中（配合 phase / progress）/ 等待确认主机指纹 / 远端已有手工启动的 DSH 或一个没能确认可接管的存活实例，等待用户选择 |
 | `connected` | 远端界面可用 |
 | `limited` | 保留状态：能连但远端无法提供界面 |
 
@@ -200,7 +200,7 @@ connect(id)：解析目标 address → ~/.ssh/config 别名 → host/user/port/i
   ├─ [ssh]     ssh2 连接（指纹策略见 §5.3；跳板机先连跳板再 forwardOut 到目标 22）
   ├─ [probe]   远端探测：OS / Node / npm / npx / curl / 磁盘 / 凭据 / SSH 会话标记
   ├─ [bootstrap] 托管 Node：按本机 DSH engines.node 下限安装/复用 ~/.dsh/remote-go/node/v<version>
-  ├─ [start]   收养上次留下的远端 web（run registry 的 dshHome/profile 匹配 + pid 存活 + 日志 URL）；未收养时扫描同一 ~/.dsh 下其他 DSH 进程，命中则暂停为 conflict-pending
+  ├─ [start]   收养上次留下的远端 web（run registry 的 dshHome/profile 匹配 + pid 存活 + 记录里的 URL/token + HTTP 可达）；未收养时：**同一个实例活着但没被证明可用**（探测超时、没有 token、地址非回环、版本不一致）→ 暂停为 conflict-pending，让用户在「接管（放宽时限重试）/ 杀掉并重启 / 取消」里选（版本不一致时是「杀掉 / 保留另起 / 取消」）；确实没有实例时才扫描同一 ~/.dsh 下其他 DSH 进程，命中则暂停为 conflict-pending
   ├─ [bootstrap] npx 预检：npx -y @deepseek-ai/dsh@<本机版本> --version，回读必须相等（收养成功则跳过）
   ├─ [start]   启动：env DSH_HOME=~/.dsh PATH=<managed node bin> npx ... --profile <profile> --no-open --port 0
   ├─ [tunnel]  net.Server(127.0.0.1:0) → 每连接 ssh.forwardOut(127.0.0.1:remotePort)
@@ -350,7 +350,10 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
 - 预检回读不一致 → `version-mismatch`，连接中止。收养旧进程前校验 run registry（`dshHome`、`profile`、版本）；版本不符且属于本插件时先停止再另起。
 
 ### 6.3 收养与冲突
-- 收养：读插件状态目录的 `run/web.json`，要求 pid 存活、日志 URL 可解析、HTTP 可达。收养让本地重启后复用远端实例。记录里 `origin: "launch"`（启动脚本或本地重启写的）才授予 kill 权；`origin: "reattach"`（运行期重挂写的）只接管显示。
+- 收养：读插件状态目录的 `run/web.json`，要求 pid 存活、HTTP 可达。记录里 `origin: "launch"`（启动脚本或本地重启写的）才授予 kill 权；`origin: "reattach"`（运行期重挂写的）只接管显示。记录现在还保存该实例自己的 `port` 与 `token`，所以接管不再依赖共享 `logs/web.log` 的最后一行（多实例并存时那一行可能属于别人）。
+- **三态探测**：`adoptRemoteWeb` 的返回是 `adopted` / `stale` / `absent`。只要 `/proc` 证明了 pid 存活，HTTP 探针失败就只降低到 `stale`（附 reason），不再返回“没有实例”——那条旧语义会让插件在慢实例旁边静默另起一个，旧进程从此没人定位得到（#103）。
+- **stale 的三种收场**：`adopt`（按 8s/15s 的更长时限重探，成功就复用）、`stop`（先按 `/proc` 复核 dshHome/profile 仍一致，再 SIGTERM/SIGKILL 并启动新实例；复核不过则不杀）、`alongside`（仅版本不一致时提供：保留它并另起同版本实例，写入共享 `~/.dsh` 的 warning）。`cancel` 以 `remote-dsh-stale` 结束本次连接，远端不动。
+- **记住选择**：`remember` 把答案写进主机条目的 `stalePolicy`（默认 `ask`）。之后连接直接按它执行、不再提问；主机编辑表单可改回 `ask`。`adopt` 落在版本不一致的场景时按 `stop` 执行（版本不一致本来就不能接管）。
 - 冲突：远端已有手工启动的 DSH 时，列出进程并让用户选 `stop` / `alongside` / `cancel`；`alongside` 会在主机卡片留下共享 `~/.dsh` 的 warning，并记住这些 pid，之后本地重启远端时不再重复询问（§5.5），且这些 pid 永不被自动 kill。
 - 运行期重挂（§5.6）与连接期收养不是一回事：重挂只用于本连接对应的主机（同一 `~/.dsh` + profile），不弹冲突提示；连接期才需要用户在「停掉手工实例 / 并存 / 取消」之间选择。
 

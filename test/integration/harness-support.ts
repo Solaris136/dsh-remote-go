@@ -49,6 +49,7 @@ export function seedFixtureHost(dshHome) {
           idleMinutes: 15,
           autoReconnect: true,
           hostKeyPolicy: 'first-use',
+          stalePolicy: 'ask',
           lastOpenedAt: null,
           createdAt: at,
           updatedAt: at,

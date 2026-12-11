@@ -109,6 +109,48 @@ const CATALOGUE = {
       ['查看诊断中的隧道与界面可达性检查', 'Check tunnel and UI reachability in diagnostics'],
     ],
   },
+  // A live instance that answers too slowly to verify: distinct from `remote-ui-unreachable`, where the handshake
+  // returned a wrong answer rather than no answer in time (issue #103).
+  'remote-ui-slow': {
+    title: say('远端界面响应过慢', 'The remote UI is too slow to answer'),
+    detail: say(
+      '本地隧道已建立，但远端界面没有在时限内完成鉴权握手；远端实例可能正被 inotify 额度、CPU 或磁盘拖慢。',
+      'The loopback tunnel was established, but the remote UI did not finish the authentication handshake in time; the instance may be slowed down by the inotify quota, CPU or disk.',
+    ),
+    steps: [
+      [
+        '稍后重连：慢实例往往在第一个请求之后才恢复响应',
+        'Reconnect later: a loaded instance often answers after the first request',
+      ],
+      [
+        '在远端检查该实例的 CPU / 内存 / inotify 额度，必要时重启它',
+        'Check the instance CPU / memory / inotify quota on the remote, and restart it if needed',
+      ],
+    ],
+  },
+  // The remote already runs a DSH on the same ~/.dsh and this connection must not silently start a second one: the
+  // prompt was cancelled, or the patient take-over still could not prove the instance (issue #103).
+  'remote-dsh-stale': {
+    title: say('远端已有实例，但没能接管它', 'A remote instance exists but could not be taken over'),
+    detail: say(
+      '远端已经运行着一个 DSH 实例，但这次探测无法确认它可以接管；为避免两个实例争用同一个 ~/.dsh，没有启动新实例。',
+      'A DSH instance is already running on the remote, but this probe could not confirm it is usable; no second instance was started, so the two cannot contend over the same ~/.dsh.',
+    ),
+    steps: [
+      [
+        '重新连接并选择「杀掉它并重启」，或先在远端确认该进程的状态',
+        'Reconnect and choose "Terminate it and restart", or check that process on the remote first',
+      ],
+      [
+        '如果是远端资源紧张（inotify / CPU），先清理残留的 DSH 进程再连接',
+        'If the remote is short on resources (inotify / CPU), clean up leftover DSH processes and reconnect',
+      ],
+      [
+        '如果这台主机记住了处理方式，可在「编辑服务器 → 高级选项」里改回「每次询问」',
+        'If this host remembers an answer, set "Stale remote instance" back to "Ask every time" in the host editor',
+      ],
+    ],
+  },
   'remote-unreachable': {
     title: say('远端 DSH 已不在运行', 'The remote DSH is no longer running'),
     detail: say(
@@ -329,6 +371,12 @@ export const errors = {
     return fail('remote-dsh-start-failed', summary, steps, { technical: sections.join('\n') })
   },
   remoteUiUnreachable: plain('remote-ui-unreachable'),
+  // The tunnel exists and the token is a real one, but the remote UI missed its deadline: name the slowness instead
+  // of letting a bare `local tunnel probe timed out` fall through to `internal` (issue #103).
+  remoteUiSlow: plain('remote-ui-slow'),
+  // A live same-profile instance this connection refused to race: the prompt was cancelled, or the patient take-over
+  // could not prove it. Never a silent second instance.
+  remoteDshStale: plain('remote-dsh-stale'),
   // Kept apart from `remote-ui-unreachable`: here the tunnel may be fine and the process is what is
   // missing, which is what the restart button exists for.
   remoteUnreachable: plain('remote-unreachable'),

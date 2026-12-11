@@ -24,11 +24,11 @@ dsh-remote-go
 │  ├─ request-trust.ts      本地 API 与同源代理共用的 Host/Origin 栅栏（单一实现）
 │  ├─ proxy/                浏览器半端的同源远端代理（前缀 HTTP + 每主机 WebSocket + cookie jar）
 │  ├─ service.ts            公共 facade：装配 ctx（依赖 + 可变状态）并委托给下面 6 个协作者
-│  ├─ connect/              连接管线：目标解析 → transport → probe → 托管 Node → 启动/收养 → 隧道 → 校验；本地重启与远端重挂也在这里
+│  ├─ connect/              连接管线：目标解析 → transport → probe → 托管 Node → 启动/收养（含「存活但没接管成功」的提问）→ 隧道 → 校验；本地重启与远端重挂也在这里
 │  ├─ host-registry.ts      主机 CRUD、设置、快照、key-file 浏览与 ssh 别名发现
 │  ├─ host-lifecycle.ts     重连（快速 + 弱网慢速两段）/空闲计时器、轻量心跳与「连续三次失败」确认、一次性动作令牌、唯一 teardown 路径、shutdown
 │  ├─ connect-progress.ts   日志环、日志通道的合帧入口（150ms）、进度码与 npx 行解析
-│  ├─ prompts.ts            指纹确认与远端冲突的用户决定 rendezvous
+│  ├─ prompts.ts            指纹确认与远端实例决定（手工 DSH 冲突 / 接管或杀掉重启）的用户 rendezvous
 │  ├─ host-runtime.ts       每主机 runtime 对象的唯一形状（建/用分开）
 │  ├─ host-view.ts          每主机对客户端的只读视图（HostView 投影）
 │  ├─ runtime/              会话状态机：`events.ts`（31 个事件与只读 `EventScope`）、`rules.ts`（每事件一条 guard/apply/effects 规则表与纯辅助）、`fsm.ts`（`transition()` 引擎、`SessionState`/拒绝类型与 `writeBack`）
@@ -106,7 +106,7 @@ stage/unstage 步骤；`dist/` 已被 `.gitignore` 忽略。`pnpm test` / `gate`
 3. openTransport：直接 sshFactory(buildOptions) → connect → captureFingerprint；跳板机先连跳板再 forwardOut(target 22)，通道上建第二条 ssh；onHostKey 进入 prompts.requestHostKey（strict 直接拒绝，否则挂起等 UI）。SSH 握手通过后立即结算密码存储：默认 `secrets.set`（写入凭据存储），`rememberPassword:false` 则 `secrets.remove`——放在这里而不是 connected 之后，后续自举失败也不必重输密码
 4. probeRemote：OS/Node/npm/npx/curl/磁盘/凭据/SSH 会话标记 → runtime.facts；ensureRemoteNode 按 engines.node 下限装/复用 ~/.dsh/remote-go/node/v<version>（失败即中止），applyManagedNodeFacts 写回 node/npm/npx 路径
 5. 本机版本未知则失败；planNpx 产出固定模板并绑定托管 Node 的 PATH
-6. adopt：读 run registry（dshHome/profile/pid/日志 URL/HTTP 探活），版本不符的本插件实例先 stop 再另起；未收养才继续：清掉不可收养的残留实例 → resolveForeignConflict 扫描外来 DSH（stop/alongside/cancel）
+6. adopt（三态）：读 run registry（dshHome/profile/pid/记录的 port+token/HTTP 探活）→ `adopted`；pid 存活但探针失败/没有 token/非回环 → `stale`，`connect/stale.js#resolveLeftoverInstance` 按主机 `stalePolicy`（默认 ask）向用户要一个答案：`adopt`（8s/15s 放宽时限重探，成功即复用）、`stop`（先 `/proc` 复核身份再停，然后启动新的）、`alongside`（仅版本不一致；保留并另起），`cancel` 以 `remote-dsh-stale` 结束；都没有才 `absent`。版本不符且属于本插件（launch）的实例仍旧先 stop 再另起；版本不符但只是重挂接管的实例现在也走同一个提问，不再静默另起。之后：清掉不可收养的残留实例（用户选过 alongside 的除外）→ resolveForeignConflict 扫描外来 DSH（stop/alongside/cancel）
 7. npx 预检（前台，无超时）：verifyNpxVersion 回读必须精确相等；startRemoteWeb：setsid nohup 启动，轮询 `dsh web:` 行取 pid/port/token
 8. createTunnel：本地 127.0.0.1:0 → forwardOut(远端 port)
 9. waitForRemoteUi（远端 curl）→ exchangeTokenOverTunnel（token→cookie→干净首页）
@@ -165,7 +165,7 @@ teardown（`host-lifecycle.js#teardownRuntime`）是唯一收尾路径：取消�
 
 - 本机版本：`local-version.js#detectLocalVersion` 依次 `DSH_VERSION`/`DSH_RUNTIME_VERSION`、`clientModules.graph().release.version`、`@deepseek-ai/dsh/package.json`；目标版本恒等于本机版本。
 - `bootstrap.js#planNpx` 只产出 `npx -y @deepseek-ai/dsh@<version>` 固定模板，`verifyNpxVersion` 回读不等即 `version-mismatch`。
-- 托管 Node 版本取本机 DSH `engines.node` 下限（`node-runtime.js` 负责下载、SHA-256 校验、解压与复用）；`remote-web.js` 持有全部远端 shell 命令模板：启动脚本写 `logs/web.log` 并读 `dsh web:` 行，`run/web.json` 只记录 pid/port/version/profile/dshHome/launch 标记（无 token）。
+- 托管 Node 版本取本机 DSH `engines.node` 下限（`node-runtime.js` 负责下载、SHA-256 校验、解压与复用）；`remote-web.js` 持有全部远端 shell 命令模板：启动脚本写 `logs/web.log` 并读 `dsh web:` 行，`run/web.json` 记录 pid/port/token/version/profile/dshHome/launch 标记。token 从同一行里按允许列表提取（含百分号转义、引号等字符时留空，接管退回到读日志末行），所以接管一个健康实例不再依赖共享日志的最后一行（#103）。
 
 ## 5. 本地 HTTP API 与同源远端代理
 `api.js`：`webServer.register({ kind:'prefix', path:API_PREFIX, handler })`；每条请求先过 `admit`（§2，`/health` 除外），再按路由走 `authorize()`（`x-dsh-remote-go: 1` + Host 自检 + Origin 同源 + 拒绝 cross-site）或两条 SSE 路由（`/events`、`/events/logs`）的 `authorizeOrigin()`（EventSource 不能加头，Host 自检与同源栅栏照旧）；`/health` 免会话、但同样过 Host/Origin 栅栏。Host 自检就是 `request-trust.js#sameServerHost`（与代理侧同一份实现）：Host 必须指向本机监听 origin，loopback 拼写互换，省略默认端口按协议折算——DNS rebinding 下攻击页的 `Host` 是攻击者域名，这一条是唯一能拦下它的检查，`/events` 只有这一道。解析器需要改写的 authority 一律拒绝（`user@host`、反斜杠、`#`/`?`、尾点 `127.0.0.1.`、补零端口 `:057442` 等），因为浏览器只会送出序列化后的 authority，而按改写结果比对会把 `attacker.example@127.0.0.1:port` 当成回环。`getOrigin()` 在监听尚未绑定（或内核没有该方法）时返回 null，此时 Host 自检跳过、保留旧行为：受支持的 `engines.dsh` 范围都提供 `webServer.getOrigin`，这一边界只为不让内核差异把插件变成全 403。`Origin` 同源比较用 `request-trust.js#sameServerOrigin`（回环拼写互换、默认端口折算），不是字符串相等：用 `http://localhost:<port>` 打开 GUI 与内核给出的 `127.0.0.1:<port>` 是同一个 origin，字符串比较会把这类用户的写请求全判成 403。请求体上限 1 MiB，超出先回 **413**（JSON `ErrorView`）再结束，不 `req.destroy()`（否则客户端只看到 `ECONNRESET`）；错误统一 `{ ok:false, error:ErrorView }`，`invalid-input`→400、其余业务错误→409、`internal`→500，且 `ErrorView` 在 `toErrorView` 里统一脱敏并限长（审计 §A）；连接日志在 `appendConnectLog` 写入时脱敏并 `headTail` 限长（`remote-web.js` 的 `onLine` 首行就是带 token 的 launch URL，`HostView.logs` / SSE / 诊断导出读的都是这个 ring，所以 `/state` 与 `/events` 不含 token）；SSE 拆成两条通道（`events.js`）：状态通道在 `service.on('state')` / `service.on('download')` / `service.on('remote-unreachable')` 上广播完整快照（`hosts[].logs` 恒为 `[]`），连接先推一帧、15s 一次 `ping`；日志通道在 `service.on('logs')` 上按每台日志可见主机合帧（150ms），帧带 `hostId`/`attempt`/`seq` 与 `id:`，`Last-Event-ID` 可续传、不可续即 `reset` 重放尾部。两条通道各有 8 个订阅者的独立上限（第 9 个踢各自集合里最旧的）、慢消费者与超过 1 MiB 的帧直接丢弃，日志帧另有 64 KiB / 120 行/帧的上限。重启 / 关闭两个一次性动作的路由同样挂在同一 dispatcher 之后，自动继承 `admit`，不单独放行。路由与字段见 [api.md](api.md)；`/diagnostics/self` 额外返回 Host 入口、`engines.node` 与 client-module 图行（`home`/`stateDir` 已脱敏），用于验收/排障。下载任务由 `download-jobs.js` 管理：`POST /downloads` 启动、`/status` 轮询、`DELETE` 取消；Host 用同一条 SSH/SFTP 连接把文件或文件夹**流式写入用户选择的本地目录**，不返回二进制字节、不打包 ZIP、不在远端落盘（取消会清理由本次任务创建的文件/目录）。`destination` 由 `local-download.js#destinationPolicy` 校验：必须在用户主目录下，且不是系统 / 自启动（`Startup`、`autostart`、`systemd`、macOS `Library/LaunchAgents` 等）/ 凭据（`.ssh`、`.gnupg`）/ 登录脚本与配置（`.bashrc`、`.profile`、`.xsessionrc`、`.config`、`.local` 等）目录；**远端命名的最终路径**（`base/<远端名>`）再跑一次同一策略并拒绝受保护位置的上级目录（`assertCandidateAllowed`），拒绝时零写入。`POST /downloads` 在 `service.startRemoteDownload` 里同步校验 destination（坏路径直接 400，不创建任务、不占 job 槽）。主机 `id` 只由 `store.js#upsertHost` 签发，客户端传来的未知或畸形 id 一律换成新的 `h_*`；`POST /local-version` 只在探测失败时接受回填，且不低于 `engines.dsh` 下限。
@@ -213,7 +213,7 @@ issue 给的另一条路是「精确路由改挂 `ctx.connection.fetch.register`
 
 | 文件 | 内容 | 权限 |
 |---|---|---|
-| `hosts.json` | 主机清单（地址、认证、跳板机、存活策略、指纹 pin、时间戳） | 0600 |
+| `hosts.json` | 主机清单（地址、认证、跳板机、存活策略、残留实例策略 `stalePolicy`、指纹 pin、时间戳） | 0600 |
 | `settings.json` | 设置（见契约 SettingsView） | 0600 |
 | `secrets.json` | 仅 `saveTokens=true` 时保存的 launch token | 0600 |
 

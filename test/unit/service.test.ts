@@ -428,14 +428,18 @@ test('a stale adopted instance is stopped before the pinned version starts', asy
   const stopped = []
   const { service } = await makeTestService({
     adopt: async () => ({
-      pid: 77,
-      port: 4000,
-      token: 'old',
-      url: 'http://127.0.0.1:4000/?token=old',
-      version: '0.0.1-old',
-      profile: 'web',
-      dshHome: '/home/ubuntu/.dsh',
-      adopted: true,
+      state: 'adopted',
+      instance: {
+        pid: 77,
+        port: 4000,
+        token: 'old',
+        url: 'http://127.0.0.1:4000/?token=old',
+        version: '0.0.1-old',
+        profile: 'web',
+        dshHome: '/home/ubuntu/.dsh',
+        adopted: true,
+        origin: 'launch',
+      },
     }),
     stopWeb: stopping(stopped),
   })
@@ -730,26 +734,40 @@ test('the client backfill refuses a version below the supported floor or one tha
   assert.equal(service.snapshot().hostVersion, null)
 })
 
-test('a re-attached instance with another version is never stopped by the next connect', async () => {
+test('a re-attached instance with another version is never stopped silently', async () => {
   const stopped = []
   const { service } = await makeTestService({
     adopt: async () => ({
-      pid: 77,
-      port: 4000,
-      token: 'old',
-      url: 'http://127.0.0.1:4000/?token=old',
-      version: '0.0.1-old',
-      profile: 'web',
-      dshHome: '/home/ubuntu/.dsh',
-      adopted: true,
-      origin: 'reattach',
+      state: 'adopted',
+      instance: {
+        pid: 77,
+        port: 4000,
+        token: 'old',
+        url: 'http://127.0.0.1:4000/?token=old',
+        version: '0.0.1-old',
+        profile: 'web',
+        dshHome: '/home/ubuntu/.dsh',
+        adopted: true,
+        origin: 'reattach',
+      },
     }),
     stopWeb: stopping(stopped),
   })
   const host = await createHost(service)
   await service.connect(host.id)
+  // A version the plugin cannot adopt and must not kill on its own: the connection asks (issue #103).
+  await waitFor(() => service.snapshot().hosts[0].status === 'conflict-pending')
+  const pending = service.snapshot().hosts[0]
+  assert.equal(pending.conflict.kind, 'stale')
+  assert.deepEqual(pending.conflict.actions, ['stop', 'alongside', 'cancel'])
+  assert.equal(pending.conflict.stale.reason, 'version-mismatch')
+  assert.equal(pending.conflict.stale.origin, 'reattach')
+  assert.equal(pending.progress.code, 'remote-dsh-stale')
+  assert.deepEqual(stopped, [], 'nothing may be killed before the answer')
+  await service.confirmConflict(host.id, { action: 'alongside' })
   await waitFor(() => service.snapshot().hosts[0].status === 'connected')
   assert.deepEqual(stopped, [], 'an instance the plugin did not launch must not be killed')
+  assert.ok(service.snapshot().hosts[0].warning, 'keeping it alongside warns about the shared ~/.dsh')
   assert.equal(service.snapshot().hosts[0].remote.version, TARGET)
   await service.shutdown()
 })
@@ -757,7 +775,7 @@ test('a re-attached instance with another version is never stopped by the next c
 test('a leftover registry record from a re-attach is left running by a new connection', async () => {
   const stopped = []
   const { service } = await makeTestService({
-    adopt: async () => null,
+    adopt: async () => ({ state: 'absent', reason: 'not-carrier' }),
     readRegistry: async () => ({
       pid: 77,
       port: 4000,

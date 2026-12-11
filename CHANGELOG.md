@@ -7,6 +7,39 @@
 本文件记录用户可感知的变更，格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)，日期为 `YYYY-MM-DD`。
 
+## [0.3.4] - 2026-12-11
+
+远端「已有存活实例但接管没成功」时的行为修复：插件不再静默另起一个实例、把旧进程留成孤儿，而是停下来让你选。
+协议升到 `API_VERSION 2.13`（只增字段，旧 Client / 旧 Host 都按旧语义降级），没有新增设置项。
+
+### 修复
+
+- **接管探测改成三态，慢实例不再被当成“没有实例”**（#103）：`adoptRemoteWeb` 返回 `adopted` / `stale` / `absent`。
+  只要 `/proc` 已证明 pid 存活，HTTP 探针超时、没有 token、地址非回环都只降级为 `stale` 并带上原因，而不是
+  “没有可接管的实例”；实测中 4–6 秒才应答的实例（`--max-time 5` 恰好擦线）因此不会再触发第二次启动。
+- **让用户决定，而不是替他决定**：发现 `stale` 时连接暂停为 `conflict-pending`（进度码 `remote-dsh-stale`），
+  卡片给出这个实例的 pid / 端口 / 来源 / 版本与不可接管的原因，选项是「接管它」「杀掉它并重启」「取消」；
+  版本与本机不一致时是「杀掉它并重启 / 保留它另起一个 / 取消」。原来的「重挂接管的实例版本不符 → 保留并静默
+  另起一个」现在也走同一个提问。
+- **「接管」是放宽时限，不是跳过证明**：按 8s、15s 两档重探同一个实例，成功就复用它（不启动第二个），仍无
+  响应则以 `remote-dsh-stale` 明确失败，而不是另起一个。「杀掉并重启」在发信号前再读一次 `/proc`，身份
+  （dshHome / profile）与记录不符即拒绝，防止 pid 复用误杀；停止没确认时同样失败，不启动第二个实例。
+- **记住每台主机的选择**：卡片上勾选「记住这台主机的选择」会把答案写进 `HostView.stalePolicy`
+  （`ask` / `adopt` / `stop` / `alongside`，默认 `ask`），之后连接不再提问；主机编辑表单的「高级选项」可改回
+  `ask`。
+- **接管不再依赖共享日志的最后一行**：远端 `run/web.json` 现在同时记录该实例自己的 `port` 与 `token`，
+  所以多个实例追加同一个 `logs/web.log` 时也不会把 port/token 与 registry 的 pid 错配。（旧记录没有 token 时
+  仍退回读日志末行。）
+- **慢界面给出可分类的错误**：本地隧道已建立、但远端界面没在时限内完成鉴权握手时，错误码从 `internal` 变成
+  `remote-ui-slow`，文案直接说“远端实例响应过慢”，技术细节保留 `local tunnel probe timed out`。
+
+### 变更
+
+- 新增错误码 `remote-dsh-stale`、`remote-ui-slow` 与进度码 `remote-dsh-stale`；`HostView.conflict` 增加
+  `kind` / `actions` / `stale`，`POST /hosts/:id/conflict` 接受 `adopt`（以及 stale 场景的 `stop`）与
+  `remember`。远端状态目录多一个 `token` 字段（同一份 0600 文件，与日志里已有的 launch URL 同级）。
+- 主机状态文案改为「远端实例待确认」，因为这次提问既可能是手工实例冲突，也可能是接管决策。
+
 ## [0.3.3] - 2026-12-05
 
 五个远端体验修复：不新增设置项，协议不变（`API_VERSION` 仍为 `2.12`）。
@@ -449,7 +482,8 @@
   命令模板，下载校验 SHA-256。
 - **脱敏**：诊断导出默认屏蔽 token、密码、私钥与家目录。
 
-[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.1

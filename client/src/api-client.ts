@@ -99,8 +99,8 @@ const api = {
   async connect(hostId: string, options?: ConnectRequest) {
     return post(hostPath(hostId, '/connect'), options || {})
   },
-  async confirmConflict(hostId: string, action: string) {
-    return post(hostPath(hostId, '/conflict'), { action })
+  async confirmConflict(hostId: string, action: string, remember: unknown) {
+    return post(hostPath(hostId, '/conflict'), { action, remember: remember === true })
   },
   async disconnect(hostId: string, stopRemote: unknown) {
     return post(hostPath(hostId, '/disconnect'), { stopRemote: stopRemote === true })

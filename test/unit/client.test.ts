@@ -2428,6 +2428,71 @@ const markupContracts = [
     ],
   ],
   [
+    'a stale-instance prompt explains the failed take-over and offers only its own actions',
+    () =>
+      renderOf(C.RemoteConflictPrompt, {
+        t,
+        host: {
+          id: 'h2',
+          name: 'Tencent VM',
+          conflict: {
+            detectedAt: '2026-11-14T00:00:00Z',
+            kind: 'stale',
+            actions: ['adopt', 'stop', 'cancel'],
+            processes: [{ pid: 77, command: 'dsh --profile web' }],
+            stale: { pid: 77, port: 4000, origin: 'launch', version: '0.3.3', reason: 'unresponsive', adoptable: true },
+          },
+        },
+        onResolve: noop,
+      }),
+    [
+      /远端已有 DSH 实例，接管没有确认/,
+      /pid 77/,
+      /端口 4000/,
+      /0\.3\.3/,
+      /探测超时/,
+      /接管它/,
+      /杀掉它并重启/,
+      /取消连接/,
+      /data-testid="conflict-adopt"/,
+      /data-testid="conflict-remember"/,
+      /记住这台主机的选择/,
+    ],
+  ],
+  [
+    'a version-mismatch prompt keeps the instance alongside instead of adopting it',
+    () =>
+      renderOf(C.RemoteConflictPrompt, {
+        t,
+        host: {
+          id: 'h3',
+          name: 'Tencent VM',
+          conflict: {
+            detectedAt: '2026-11-14T00:00:00Z',
+            kind: 'stale',
+            actions: ['stop', 'alongside', 'cancel'],
+            processes: [{ pid: 88, command: 'dsh --profile web' }],
+            stale: {
+              pid: 88,
+              port: null,
+              origin: 'reattach',
+              version: '0.3.1',
+              reason: 'version-mismatch',
+              adoptable: false,
+            },
+          },
+        },
+        onResolve: noop,
+      }),
+    [
+      /版本与本机 DSH 不一致/,
+      /运行期重挂接管的实例/,
+      /端口 未知/,
+      /保留它，另起一个/,
+      /data-testid="conflict-alongside"/,
+    ],
+  ],
+  [
     'the download progress card renders a determinate bar, byte counts and file counts',
     () =>
       renderOf(C.DownloadProgress, {

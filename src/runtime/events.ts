@@ -4,7 +4,14 @@
 import type { BilingualText } from '../util.js'
 import type { ErrorView } from '../errors.js'
 import type { ConnectProgressState } from '../connect-progress.js'
-import type { Activity, ConnectPhase, EpisodeSource, HostStatus } from '../host-runtime.js'
+import type {
+  Activity,
+  ConflictAction,
+  ConflictKind,
+  ConnectPhase,
+  EpisodeSource,
+  HostStatus,
+} from '../host-runtime.js'
 import type { KeepAlive } from '../settings.js'
 import type { SshPort } from '../ssh-port.js'
 
@@ -91,8 +98,8 @@ export interface EventPayloads {
   'hostkey.answered': { accept: boolean }
   // The bilingual `error=hostKeyUnknown` view can only be built where the key material is, so it arrives as a payload.
   'hostkey.timeout': { view: ErrorView }
-  'conflict.pending': { count: number }
-  'conflict.answered': { action: 'stop' | 'alongside' | 'cancel'; timedOut?: boolean }
+  'conflict.pending': { count: number; kind?: ConflictKind }
+  'conflict.answered': { action: ConflictAction; timedOut?: boolean }
   'connect.succeeded': NoPayload
   'connect.cancelled': NoPayload
   'connect.failed': { view: ErrorView; phase: ConnectPhase | null }

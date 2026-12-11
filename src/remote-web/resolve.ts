@@ -76,35 +76,100 @@ export interface AdoptedRemoteWeb {
   origin: 'launch' | 'reattach'
 }
 
+/** Why a live instance could not be adopted. Every one of them means "do not silently start a second instance". */
+export type StaleRemoteReason = 'unresponsive' | 'no-token' | 'non-loopback'
+
+/** A live, same-profile instance this probe found but could not prove usable: the pipeline asks the user whether to
+ * take it over, terminate it, or cancel (issue #103). `port`/`token` are what a patient retry would use. */
+export interface StaleRemoteWeb {
+  pid: number
+  port: number | null
+  token: string
+  url: string
+  version: string | null
+  profile: string
+  dshHome: string
+  origin: 'launch' | 'reattach'
+  reason: StaleRemoteReason
+}
+
+/** The three states of the adoption probe: an instance to reuse, a live one that needs a decision, or nothing. */
+export type AdoptRemoteWebResult =
+  | { state: 'adopted'; instance: AdoptedRemoteWeb }
+  | { state: 'stale'; instance: StaleRemoteWeb }
+  | { state: 'absent'; reason: string }
+
+/** `httpTimeoutSec` widens the readiness probe: the first probe keeps the historical 5 s so a healthy instance is
+ * adopted at once, and only a patient take-over asks for more. */
+export interface AdoptRemoteWebOptions {
+  profile?: string
+  httpTimeoutSec?: number
+}
+
 export async function adoptRemoteWeb(
   ssh: SshPort,
   layout: RemoteLayout,
-  options: { profile?: string } = {},
-): Promise<AdoptedRemoteWeb | null> {
+  options: AdoptRemoteWebOptions = {},
+): Promise<AdoptRemoteWebResult> {
   const profile = options.profile ?? DEFAULT_REMOTE_PROFILE
+  const absent = (reason: string): AdoptRemoteWebResult => ({ state: 'absent', reason })
   const registry = await readRunRegistry(ssh, layout)
+  if (registry === null) return absent('no-registry')
+  const pid = Number(registry.pid ?? 0)
+  if (!registryNamesInstance(registry, layout, profile, pid)) return absent('not-ours')
   // Instances from a launch path without the browser-carrier overlay could serve a stuck page: not adoptable.
-  if (registry?.launch !== LAUNCH_MARKER) return null
-  const pid = Number(registry?.pid ?? 0)
-  if (!registryNamesInstance(registry, layout, profile, pid)) return null
-  if (!(await remotePidAlive(ssh, pid))) return null
-  const line = await readWebLineFromLog(ssh, layout)
-  if (!line || line.token === '') return null
-  // An adopted instance is reached through the loopback tunnel only, exactly like a fresh launch.
-  if (!isLoopbackHost(line.host)) return null
-  if (!isUiUp(await remoteHttpStatus(ssh, line.port))) return null
+  if (registry.launch !== LAUNCH_MARKER) return absent('not-carrier')
+  // `remotePidAlive` already proves the process exists: a failed probe below must not be reported as "no instance".
+  if (!(await remotePidAlive(ssh, pid))) return absent('dead')
+  const origin: 'launch' | 'reattach' = registry.origin === 'reattach' ? 'reattach' : 'launch'
   const version =
-    typeof registry?.version === 'string' && registry.version !== '' ? normalizeVersion(registry.version) : null
+    typeof registry.version === 'string' && registry.version !== '' ? normalizeVersion(registry.version) : null
+  // The registry is the authority for its own instance: a record written by this plugin keeps the port and (new in
+  // 0.3.4) the token, so adoption no longer depends on the shared log's last line (issue #103 item 5).
+  const registryPort = Number(registry.port ?? 0)
+  const registryToken = typeof registry.token === 'string' ? registry.token.trim() : ''
+  // Only a record written before 0.3.4 (or one whose token the launch shell could not carry) needs the shared log at
+  // all; reading it is the very dependency this record removed.
+  const line =
+    registryToken === '' || !isPid(registryPort) || registryPort > 65535 ? await readWebLineFromLog(ssh, layout) : null
+  const port = isPid(registryPort) && registryPort <= 65535 ? registryPort : Number(line?.port ?? 0)
+  // A log-derived token is only trusted for the very port the record names, and only from a loopback URL: an adopted
+  // instance is reached through the loopback tunnel, exactly like a fresh launch.
+  const logLine = registryToken === '' && line !== null && line.port === port ? line : null
+  const token = registryToken !== '' ? registryToken : (logLine?.token ?? '')
+  const url = isPid(port) && token !== '' ? `http://127.0.0.1:${port}/?token=${token}` : ''
+  const stale = (reason: StaleRemoteReason): AdoptRemoteWebResult => ({
+    state: 'stale',
+    instance: {
+      pid,
+      port: isPid(port) && port <= 65535 ? port : null,
+      token,
+      url,
+      version,
+      profile,
+      dshHome: layout.dshHome,
+      origin,
+      reason,
+    },
+  })
+  if (!isPid(port) || port > 65535) return stale('no-token')
+  if (logLine !== null && !isLoopbackHost(logLine.host)) return stale('non-loopback')
+  if (token === '') return stale('no-token')
+  const status = await remoteHttpStatus(ssh, port, { timeoutSec: options.httpTimeoutSec })
+  if (!isUiUp(status)) return stale('unresponsive')
   return {
-    pid,
-    port: line.port,
-    token: line.token,
-    url: line.url,
-    version,
-    profile,
-    dshHome: layout.dshHome,
-    adopted: true,
-    origin: registry.origin === 'reattach' ? 'reattach' : 'launch',
+    state: 'adopted',
+    instance: {
+      pid,
+      port,
+      token,
+      url: url !== '' ? url : `http://127.0.0.1:${port}/?token=${token}`,
+      version,
+      profile,
+      dshHome: layout.dshHome,
+      adopted: true,
+      origin,
+    },
   }
 }
 

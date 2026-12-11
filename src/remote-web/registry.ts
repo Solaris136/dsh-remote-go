@@ -12,6 +12,8 @@ export const LAUNCH_MARKER = 'browser-carrier-v1'
 export interface RunRegistryRecord {
   pid?: unknown
   port?: unknown
+  /** The launch token of the instance this record names, when the writer knew it (`browser-carrier-v1`). */
+  token?: unknown
   startedAt?: unknown
   profile?: unknown
   version?: unknown
@@ -23,6 +25,7 @@ export interface RunRegistryRecord {
 export interface PersistedRunRegistry {
   pid: number
   port: number
+  token: string
   startedAt: string
   profile: string
   version: string
@@ -51,6 +54,7 @@ export function parseRunRegistry(text: unknown): RunRegistryRecord | null {
   return {
     pid,
     port: isPid(port) ? port : 0,
+    token: field('token'),
     startedAt: field('startedAt'),
     profile: field('profile'),
     version: field('version'),
@@ -98,6 +102,7 @@ export function buildRunRegistryRecord(input: RunRegistryInput = {}): PersistedR
   return {
     pid,
     port,
+    token: typeof input.token === 'string' ? input.token : '',
     startedAt: typeof input.startedAt === 'string' && input.startedAt !== '' ? input.startedAt : nowIso(),
     profile: typeof input.profile === 'string' && input.profile !== '' ? input.profile : DEFAULT_REMOTE_PROFILE,
     version: normalizeVersion(input.version ?? ''),
