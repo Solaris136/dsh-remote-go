@@ -231,8 +231,8 @@ export function createApi(options: ApiOptions): Api {
       return { ok: true, ...result }
     },
     'POST conflict': async (id, req) => {
-      const { action } = await readJson(req)
-      return { ok: true, ...(await service.confirmConflict(id, { action })) }
+      const { action, remember } = await readJson(req)
+      return { ok: true, ...(await service.confirmConflict(id, { action, remember: remember === true })) }
     },
     'POST disconnect': async (id, req) => {
       const { stopRemote } = await readJson(req)

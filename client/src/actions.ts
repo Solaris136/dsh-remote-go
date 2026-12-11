@@ -331,11 +331,12 @@ function createOverlayActions(deps: OverlayActionDeps) {
     )
   }
 
-  const resolveConflict = (host: Partial<HostView>, action: string) => {
+  // The answer may also be remembered for this host (a stale-instance decision), so it carries the checkbox's value.
+  const resolveConflict = (host: Partial<HostView>, action: string, remember?: boolean) => {
     if (!host || !host.id) return
     setConflictBusy(true)
     api
-      .confirmConflict(host.id, action)
+      .confirmConflict(host.id, action, remember === true)
       .then(
         () => remote.refresh(),
         (error) => notify(errorMessage(error), 'error'),

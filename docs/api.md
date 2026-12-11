@@ -1,4 +1,4 @@
-# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.12）
+# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.13）
 
 > Host 插件（`src/`）与 Client 插件（`client.js`）之间的唯一协议，两侧都不得依赖对方的内部实现。
 > 基地址 `/dsh-remote-go/api`（挂在本机 DSH Web 服务同源路由下）；JSON 为 `application/json; charset=utf-8`（SSE 除外）。
@@ -98,6 +98,15 @@
 > 它仍是唯一带日志的权威快照。降级行为（同包发布，两种混跑都可能出现在开发期）：**新 Client + 旧 Host**
 > （没有 `/events/logs`）→ 日志流 404 后自动关闭，日志改从 `GET /state` 与状态帧里的 `logs` 得到，不报错、
 > 不弹窗；**旧 Client + 新 Host** → 状态帧 `logs` 为空，连接窗口的日志面板为空（**已知降级**），其余一切正常。
+>
+> **v2.13 变更（远端已有实例时不再自作决定）**：接管探测从「全或无」改成三态，凡是 `/proc` 已证明存活的同
+> profile 实例都不再被当作「没有实例」。`HostView.conflict` 增加 `kind`（`foreign` / `stale`）、`actions`
+> （卡片可以给出的答案）与 `stale`（存活实例的 pid/port/origin/version/reason/adoptable）。`POST /hosts/:id/conflict`
+> 因此多出三个答案：`adopt`（放宽探测时限重试接管）、stale 场景的 `stop`（先按 `/proc` 复核身份，再杀掉重启）
+> 与 `alongside`（仅版本不一致时），请求体可带 `remember`。新增 `HostView.stalePolicy`（`ask` / `adopt` / `stop`
+> / `alongside`，默认 `ask`）记住每台主机的选择。新增错误码 `remote-dsh-stale`、`remote-ui-slow` 与进度码
+> `remote-dsh-stale`。远端 `run/web.json` 同时开始记录 launch token（不再只从共享日志末行取）。字段只增不改：
+> 旧 Client 按 `foreign` 渲染、旧 Host 没有 `stalePolicy` 时按 `ask` 处理。
 
 ## 0. 通用类型
 
@@ -117,7 +126,7 @@ type HostStatus =
   | 'unconfigured'        // 未连接过
   | 'connecting'          // 连接中（配合 phase/progress）
   | 'fingerprint-pending' // 等待确认主机指纹
-  | 'conflict-pending'    // 远端已有手工 DSH，等待用户选择
+  | 'conflict-pending'    // 远端已有手工 DSH，或有一个无法确认可接管的存活实例，等待用户选择
   | 'connected'           // 远端界面可用
   | 'disconnected'        // 断线，可重连
   | 'error'               // 连接/认证/服务失败
@@ -212,7 +221,25 @@ interface HostView {
   fingerprint: FingerprintView | null
   conflict: {                   // 仅 conflict-pending 时非空
     detectedAt: string
+    /**
+     * 这次提问在问什么（v2.13）：`foreign` = 远端有本插件没启动的手工 DSH；`stale` = 远端有一个本插件
+     * profile 上的存活实例，但接管探测没能确认它可用（典型是实例被 inotify 额度 / CPU 拖慢）。
+     * 旧 Host 没有该字段：客户端按 `foreign` 渲染。
+     */
+    kind: 'foreign' | 'stale'
+    /** 卡片可以给出的答案（按 `kind` 收窄）：`adopt` 只出现在 stale 且实例还可接管时。旧 Host 没有该字段。 */
+    actions: ('stop' | 'alongside' | 'adopt' | 'cancel')[]
     processes: { pid: number; command: string }[]
+    /** 仅 `kind: 'stale'` 时非空：那个存活实例的事实与不可接管的原因。 */
+    stale: {
+      pid: number
+      port: number | null
+      origin: 'launch' | 'reattach'
+      version: string | null
+      reason: 'unresponsive' | 'no-token' | 'non-loopback' | 'version-mismatch'
+      /** 只要再放宽一次探测时限就可能接管成功（token 已知、唯一的障碍是响应慢）。 */
+      adoptable: boolean
+    } | null
   } | null
   /**
    * 连接窗口的日志尾（Client 按 locale 渲染）。**`GET /state` 总是带本次连接的尾部**；只有
@@ -238,6 +265,12 @@ interface HostView {
   idleMinutes: number           // 1–1440
   autoReconnect: boolean
   hostKeyPolicy: 'first-use' | 'strict'
+  /**
+   * 远端那个「活着但接管探测没成功」的实例怎么处理（v2.13）：`ask`（默认，每次问）/ `adopt`（放宽探测
+   * 时限自动接管）/ `stop`（自动杀掉并重启）/ `alongside`（保留它，另起一个）。旧 Host 没有该字段：按
+   * `ask` 处理。
+   */
+  stalePolicy: 'ask' | 'adopt' | 'stop' | 'alongside'
   targetVersion: string | null  // = 本机 DSH 版本
   versionParity: {
     status: 'same' | 'different' | 'unknown'
@@ -339,7 +372,9 @@ launch URL）、`detail`、`nextSteps` 里的 token / 密码 / 私钥 / `Authori
 | `remote-node-install-failed` | 远端 Node 自动安装失败 | ✅ |
 | `remote-dsh-start-failed` | 远端 DSH 启动失败 | ✅ |
 | `remote-dsh-running` | 手工 DSH 冲突且用户取消/停止失败 | ✅ |
+| `remote-dsh-stale` | 远端已有本插件 profile 上的存活实例，但接管没成功（放宽探测后仍无响应）；连接已按用户选择取消，没有启动第二个实例 | ✅ |
 | `remote-ui-unreachable` | 隧道或远端界面校验失败 | ✅ |
+| `remote-ui-slow` | 隧道已建立，但远端界面没有在时限内完成鉴权握手（实例被拖慢，不是拒绝） | ✅ |
 | `remote-unreachable` | 远端自己重启后找不到可重挂实例（主机与配置保留） | ✅ |
 | `restart-unavailable` | 非可重启状态（未连接 / SSH 已释放 / 动作进行中）请求重启 | ✅ |
 | `stop-unavailable` | 非可关闭状态（未连接 / SSH 已释放 / 动作进行中）或远端 pid 无法证明归属时请求关闭远端 | ✅ |
@@ -480,7 +515,7 @@ client                          Host
 
 ### `GET /version`
 ```json
-{ "ok": true, "version": "0.2.0", "apiVersion": "2.12", "hostVersion": "0.2.2-rc.1" }
+{ "ok": true, "version": "0.2.0", "apiVersion": "2.13", "hostVersion": "0.2.2-rc.1" }
 ```
 
 ### `GET /diagnostics/self`
@@ -520,9 +555,9 @@ client                          Host
 ```json
 { "host": { "id": "h_xxx", "name": "构建服务器", "address": "my-server", "port": 22, "username": "ubuntu",
   "auth": { "type": "key", "keyPath": "~/.ssh/id_rsa" }, "jumpHost": null, "keepAlive": "keep",
-  "idleMinutes": 15, "autoReconnect": true, "hostKeyPolicy": "first-use" } }
+  "idleMinutes": 15, "autoReconnect": true, "hostKeyPolicy": "first-use", "stalePolicy": "ask" } }
 ```
-`keepAlive` / `idleMinutes` / `autoReconnect` / `hostKeyPolicy` 编辑时省略表示保留原值。响应
+`keepAlive` / `idleMinutes` / `autoReconnect` / `hostKeyPolicy` / `stalePolicy` 编辑时省略表示保留原值。响应
 `{ "ok": true, "host": HostView }`；校验失败返回 `invalid-input`（400）。
 
 ### `DELETE /hosts/:id`
@@ -600,11 +635,27 @@ client                          Host
 `sha256` 可选，提供时必须与待确认值一致；`remember && accept` 时写入 `pinnedFingerprint`。
 
 ### `POST /hosts/:id/conflict`
-响应「远端已有手工启动的 DSH」提示：`{ "action": "stop" }`。
+回答 `conflict-pending` 的那次提问：`{ "action": "stop", "remember": false }`。`conflict.kind` 决定哪些答案有效
+（`conflict.actions` 就是当前卡片给出的集合；不在集合里的答案返回 400 `invalid-input`）。
+
+`kind: "foreign"`（远端有手工启动的 DSH）：
 
 - `stop`：停止检测到的手工进程，继续启动受管实例。
 - `alongside`：保留手工实例，另起受管实例，并在 `HostView.warning` 提示共享 `~/.dsh`。
 - `cancel`：中止连接，错误码 `remote-dsh-running`。
+
+`kind: "stale"`（远端已有本插件 profile 上的存活实例，但接管没成功，v2.13）：
+
+- `adopt`：按更长的探测时限重试接管（`adoptable` 为 true 时才提供）。成功就复用它，不启动第二个实例；仍无响应
+  则连接以 `remote-dsh-stale` 失败，**不会**静默另起一个。
+- `stop`：先按 `/proc` 复核 pid 仍是那只 DSH（dshHome / profile 一致，防止 pid 复用误杀），再停掉它并启动新的
+  受管实例；复核不过或停止没有确认时连接以 `remote-dsh-stale` 失败，不会启动第二个实例。
+- `alongside`（仅 `reason: "version-mismatch"` 时提供）：保留它，另起一个同版本实例，`HostView.warning` 提示共享
+  `~/.dsh`。
+- `cancel`：中止连接，错误码 `remote-dsh-stale`，远端不做任何改动。
+
+`remember: true` 会把答案记成这台主机的 `stalePolicy`（`adopt` / `stop` / `alongside`），之后的连接直接按它执行、
+不再提问；`cancel` 不记忆。可在主机编辑表单里改回 `ask`。
 
 仅在 `status === 'conflict-pending'` 且 `conflict` 非空时有效；超时（默认 120s）按 `cancel` 处理。
 
@@ -738,7 +789,8 @@ patch 与**当前生效值**深合并（不是与默认值合并），因此 `{ 
 - `ssh-connecting`（`host`，跳板机另有 `jump` / `via`）、`host-key-confirm`（`sha256` / `keyType`；跳板机的确认额外带
   `role: "jump"` 与跳板机地址 `host`，这是「等待确认的是哪台机器」的唯一信号——目标机的帧形状不变）
 - `auth-checking`、`probing`
-- `remote-dsh-running`（`count`）、`downloading-node`（`version` / `mb`）、`installing-node`（`version`）、`bootstrapping`（`level`，恒为 `npx`）
+- `remote-dsh-running`（`count`）、`remote-dsh-stale`（`count`，v2.13：远端已有本插件 profile 上的存活实例、但
+  接管探测没成功，等待用户选择「接管 / 杀掉重启 / 取消」）、`downloading-node`（`version` / `mb`）、`installing-node`（`version`）、`bootstrapping`（`level`，恒为 `npx`）
 - `bootstrap-first-run`（`version`）、`bootstrap-fetching`、`bootstrap-installed`、`bootstrap-progress`（`detail`）
 - `starting-remote`（`level`）、`tunneling`、`verifying`、`ready`、`reconnecting`（`attempt` / `max`）
 - `reconnect-waiting`（`attempt` / `retryInSec`）：自动重连的慢速阶段（快速预算用尽后每约 30s 一次，最长 10 分钟），

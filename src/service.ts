@@ -313,7 +313,7 @@ export class RemoteGoService extends EventEmitter {
   }
 
   async confirmConflict(id: string, decision: ConflictDecision): Promise<{ ok: boolean }> {
-    return confirmConflict(runtimeOf(this.ctx, id), decision)
+    return confirmConflict(this.ctx, runtimeOf(this.ctx, id), decision)
   }
 
   openInfo(id: string): OpenInfo {

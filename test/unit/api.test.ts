@@ -650,8 +650,8 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // v2.12 splits the SSE channels (docs/api.md): the contract version moves with it.
-  assert.equal(result.json.apiVersion, '2.12')
+  // The contract version moves with the contract (docs/api.md): v2.13 adds the stale-instance decision.
+  assert.equal(result.json.apiVersion, '2.13')
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
 

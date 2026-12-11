@@ -81,6 +81,14 @@ test('sanitizeHostEntry validates a first host, keeps existing values and fills 
   assert.equal(filled.auth.type, 'password')
   assert.equal(filled.keepAlive, 'keep')
   assert.equal(filled.autoReconnect, true)
+  // The remembered stale-instance answer defaults to asking, and an unknown value is never adopted.
+  assert.equal(filled.stalePolicy, 'ask')
+  assert.equal(sanitizeHostEntry({ address: 'example.com', stalePolicy: 'stop' }, { settings }).stalePolicy, 'stop')
+  assert.equal(
+    sanitizeHostEntry({ address: 'example.com', stalePolicy: 'alongside' }, { settings }).stalePolicy,
+    'alongside',
+  )
+  assert.equal(sanitizeHostEntry({ address: 'example.com', stalePolicy: 'boss' }, { settings }).stalePolicy, 'ask')
   assert.equal('bootstrap' in filled, false)
   assert.equal(sanitizeSettings({ bootstrap: { profile: 'headless' } }).bootstrap.profile, 'headless')
   assert.equal(sanitizeSettings({ bootstrap: { profile: 'team.1' } }).bootstrap.profile, 'team.1')

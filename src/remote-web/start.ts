@@ -127,7 +127,8 @@ export function buildStartScript(
   const logFile = shellQuote(layout.logFile)
   const runFile = shellQuote(layout.runFile)
   // `umask 077` keeps the log (which carries the launch URL with its token) private; the run registry is written to
-  // a temp file and renamed, so a reader never sees a half-written record.
+  // a temp file and renamed, so a reader never sees a half-written record. The record also keeps the token when the URL
+  // has one the shell can carry verbatim, so adopting it no longer has to read the shared log's last line (issue #103).
   const startedAtPlaceholder = '$(date -u +%Y-%m-%dT%H:%M:%SZ)'
   return `set -eu
 umask 077
@@ -161,9 +162,13 @@ fi
 echo "LINE:$LINE"
 PORT=$(printf '%s' "$LINE" | sed -n 's#.*127\\.0\\.0\\.1:\\([0-9][0-9]*\\)/.*#\\1#p')
 if [ -z "$PORT" ]; then PORT=$(printf '%s' "$LINE" | sed -n 's#.*:\\([0-9][0-9]*\\)/.*#\\1#p'); fi
+# The raw query value, not the decoded one: the record must hold what the client can put back into a URL. Anything
+# outside this allow-list is dropped rather than JSON-escaped by hand (percent-escapes, quotes, backslashes).
+TOKEN=$(printf '%s' "$LINE" | sed -n 's#.*[?&]token=##p' | sed 's#[&#].*##')
+case "$TOKEN" in *[!A-Za-z0-9._~+/=-]*) TOKEN="" ;; esac
 RUN=${runFile}
 TMP="$RUN.tmp.$$"
-printf '{"pid":%s,"port":%s,"startedAt":"%s","profile":%s,"version":%s,"dshHome":%s,"launch":"${LAUNCH_MARKER}"}\\n' "$PID" "\${PORT:-0}" "${startedAtPlaceholder}" ${shellQuote(JSON.stringify(profile))} ${shellQuote(JSON.stringify(version))} ${shellQuote(JSON.stringify(layout.dshHome))} > "$TMP"
+printf '{"pid":%s,"port":%s,"token":"%s","startedAt":"%s","profile":%s,"version":%s,"dshHome":%s,"launch":"${LAUNCH_MARKER}"}\\n' "$PID" "\${PORT:-0}" "$TOKEN" "${startedAtPlaceholder}" ${shellQuote(JSON.stringify(profile))} ${shellQuote(JSON.stringify(version))} ${shellQuote(JSON.stringify(layout.dshHome))} > "$TMP"
 mv -f "$TMP" "$RUN"
 echo "DONE:$PID:$PORT"
 `
