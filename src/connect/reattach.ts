@@ -126,6 +126,8 @@ async function runReattach(ctx: ConnectCtx, runtime: HostRuntime, info: Reattach
     const record = buildRunRegistryRecord({
       pid: resolved.pid,
       port: resolved.port,
+      // The instance's own token: the next local connect can adopt it without reading the shared log (issue #103).
+      token: resolved.token,
       // Never launder an unproven version into the registry.
       version: remoteVersion ?? '',
       profile,

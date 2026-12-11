@@ -3,8 +3,8 @@ import { TUNNEL_PROBE_TIMEOUT_MS } from '../constants.js'
 import type { HostState, RemoteDeps, Reporter } from '../context.js'
 import { errors } from '../errors.js'
 import type { HostRuntime } from '../host-runtime.js'
-import type { ExchangeResult } from '../remote-proc.js'
-import { isPid } from '../util.js'
+import { isTunnelProbeTimeout, type ExchangeResult } from '../remote-proc.js'
+import { isPid, messageOf } from '../util.js'
 import { assertStillWanted, assertTransportOpen } from './guards.js'
 
 export async function verifyRemoteUi(
@@ -28,7 +28,17 @@ export async function verifyRemoteUi(
     })
   }
   ctx.progress.log(runtime, 'debug', `remote UI answered HTTP ${ui.status}; exchanging the launch token`)
-  const exchange = await ctx.deps.exchange(tunnelPort, token, { timeoutMs: TUNNEL_PROBE_TIMEOUT_MS })
+  let exchange: ExchangeResult
+  try {
+    exchange = await ctx.deps.exchange(tunnelPort, token, { timeoutMs: TUNNEL_PROBE_TIMEOUT_MS })
+  } catch (error) {
+    // A probe that ran out of time is a slow or stalled remote, not an internal defect: name it, so the card can offer
+    // the real remedy instead of `internal` (issue #103).
+    if (!isTunnelProbeTimeout(error)) throw error
+    throw errors.remoteUiSlow(undefined, {
+      technical: `phase=verifying port=${port} timeout=${TUNNEL_PROBE_TIMEOUT_MS / 1000}s cause=${messageOf(error)}`,
+    })
+  }
   runtime.exchange = exchange
   if (!exchange.ok) {
     throw errors.remoteUiUnreachable({

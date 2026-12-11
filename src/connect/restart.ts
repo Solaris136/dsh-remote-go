@@ -167,6 +167,7 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
     const record = buildRunRegistryRecord({
       pid: webInfo.pid,
       port: webInfo.port,
+      token: webInfo.token,
       version: targetVersion,
       profile,
       dshHome: layout.dshHome,

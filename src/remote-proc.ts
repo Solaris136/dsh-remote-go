@@ -219,14 +219,21 @@ export function parseProcessIdentity(stdout: unknown): ProcessIdentity {
   return { ok: true, startTime: start[1], command: command[1].trim(), dshHome: home === null ? '' : home[1].trim() }
 }
 
-export async function remoteHttpStatus(ssh: SshPort, port: number): Promise<number | null> {
+export async function remoteHttpStatus(
+  ssh: SshPort,
+  port: number,
+  options: { timeoutSec?: number } = {},
+): Promise<number | null> {
   if (!isPid(port)) return null
+  // The 5 s default is sized for a healthy instance; adopting a loaded one needs a longer proof, so the caller may
+  // widen it (issue #103). Clamped so a caller cannot ask for an effectively unbounded curl.
+  const timeoutSec = Math.min(60, Math.max(1, Math.round(Number(options.timeoutSec) || 5)))
   const script = `URL="http://127.0.0.1:${port}/"
-if command -v curl >/dev/null 2>&1; then curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$URL" 2>/dev/null || true
-elif command -v wget >/dev/null 2>&1; then wget -S -O /dev/null --max-time 5 "$URL" 2>&1 | sed -n 's/.*HTTP\\/[0-9.]* \\([0-9][0-9][0-9]\\).*/\\1/p' | head -n 1; fi
+if command -v curl >/dev/null 2>&1; then curl -s -o /dev/null -w '%{http_code}' --max-time ${timeoutSec} "$URL" 2>/dev/null || true
+elif command -v wget >/dev/null 2>&1; then wget -S -O /dev/null --max-time ${timeoutSec} "$URL" 2>&1 | sed -n 's/.*HTTP\\/[0-9.]* \\([0-9][0-9][0-9]\\).*/\\1/p' | head -n 1; fi
 `
   try {
-    const result = await ssh.exec(script, { timeoutMs: 15_000 })
+    const result = await ssh.exec(script, { timeoutMs: timeoutSec * 1000 + 10_000 })
     const code = Number(String(result.stdout ?? '').trim())
     return Number.isInteger(code) && code > 0 ? code : null
   } catch {
@@ -294,6 +301,14 @@ type HttpRequestOptions = { port: number; path: string; timeoutMs: number; heade
 
 type HttpResponse = { status: number; headers: http.IncomingHttpHeaders; body: string }
 
+/** The one message a timed-out loopback probe carries; `failures.ts` classifies on it (issue #103). */
+export const TUNNEL_PROBE_TIMEOUT_MESSAGE = 'local tunnel probe timed out'
+
+/** True when a probe failed by running out of time rather than by being refused: a slow remote, not an absent one. */
+export function isTunnelProbeTimeout(error: unknown): boolean {
+  return messageOf(error).includes(TUNNEL_PROBE_TIMEOUT_MESSAGE)
+}
+
 function httpRequest(options: HttpRequestOptions): Promise<HttpResponse> {
   return new Promise((resolve, reject) => {
     const request = http.request(
@@ -317,7 +332,7 @@ function httpRequest(options: HttpRequestOptions): Promise<HttpResponse> {
         })
       },
     )
-    request.on('timeout', () => request.destroy(new Error('local tunnel probe timed out')))
+    request.on('timeout', () => request.destroy(new Error(TUNNEL_PROBE_TIMEOUT_MESSAGE)))
     request.on('error', reject)
     request.end()
   })

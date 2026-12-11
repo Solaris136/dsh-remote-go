@@ -60,6 +60,7 @@ interface HostInputBody {
   idleMinutes: number
   autoReconnect: boolean
   hostKeyPolicy: string
+  stalePolicy: string
   jumpHost?: string
   id?: string
   auth?: { type: string; keyPath?: string }
@@ -80,6 +81,11 @@ function buildHostInput(draft: HostDraftForm, hostId: string | undefined, includ
     idleMinutes: toInt(draft.idleMinutes, 15),
     autoReconnect: draft.autoReconnect !== false,
     hostKeyPolicy: draft.hostKeyPolicy === 'strict' ? 'strict' : 'first-use',
+    // The remembered answer for a live remote instance the take-over probe could not prove (0.3.4).
+    stalePolicy:
+      draft.stalePolicy === 'adopt' || draft.stalePolicy === 'stop' || draft.stalePolicy === 'alongside'
+        ? draft.stalePolicy
+        : 'ask',
   }
   // An explicit empty string clears the jump host; an omitted field keeps the existing value.
   if (!hostId || draft.jumpHostKnown !== false) host.jumpHost = String(draft.jumpHost || '').trim()
@@ -154,5 +160,6 @@ function initialDraft(mode: string, host: HostLike | null, settings: SettingsVie
     idleMinutes: source.idleMinutes || 15,
     autoReconnect: editing ? source.autoReconnect !== false : auto.enabled !== false,
     hostKeyPolicy: source.hostKeyPolicy || defaults.hostKeyPolicy || 'first-use',
+    stalePolicy: editing ? source.stalePolicy || 'ask' : 'ask',
   }
 }

@@ -383,6 +383,19 @@ function WizardDialog(props: WizardDialogProps) {
     ],
     onChange: (value: string) => patchDraft({ hostKeyPolicy: value }),
   })
+  // The prompt's "remember" answer is editable here, so a remembered choice can always be reset to asking.
+  const staleSelect = h(Select, {
+    value: draft.stalePolicy,
+    ariaLabel: t('wizard.stalePolicy'),
+    testId: 'wizard-stale-policy',
+    options: [
+      { value: 'ask', label: t('wizard.stalePolicyAsk') },
+      { value: 'adopt', label: t('wizard.stalePolicyAdopt') },
+      { value: 'stop', label: t('wizard.stalePolicyStop') },
+      { value: 'alongside', label: t('wizard.stalePolicyAlongside') },
+    ],
+    onChange: (value: string) => patchDraft({ stalePolicy: value }),
+  })
   const advancedGrid = box(
     'div',
     'drg-form-grid drg-form-grid-3',
@@ -400,6 +413,7 @@ function WizardDialog(props: WizardDialogProps) {
       ? row({ key: 'idleMinutes', kind: 'number', label: 'wizard.idleMinutes', testId: 'wizard-idle-minutes' })
       : null,
     h(Field, { label: t('settings.hostKeyPolicy') }, policySelect),
+    h(Field, { label: t('wizard.stalePolicy'), hint: t('wizard.stalePolicyHint') }, staleSelect),
   )
   const advanced = h(
     'details',

@@ -294,11 +294,12 @@ function enclosingFunction(lines, lineIndex) {
   }
   return { name, body: lines.slice(start, end).join('\n') }
 }
-/* The M-3 known gap, frozen (docs/invariants.md B1): three `stopWeb` calls do not pass through `proveOwnership` — the
- * adopt/stale-version stops inside `connectPipeline` and teardown's `stopRemote`. A fourth ungated call would widen the
- * window in which a reused pid can be killed, so the census is locked here: every call site must be one of the
- * registered functions, and exactly the three known sites may skip the gate. */
-test('every stopWeb call site is registered, and exactly three skip the ownership gate', async () => {
+/* The M-3 known gap, frozen (docs/invariants.md B1): four `stopWeb` calls do not pass through `proveOwnership` — the
+ * adopt/stale-version stops inside `connectPipeline`, the user-confirmed stale stop in `connect/stale.ts` and teardown's
+ * `stopRemote`. A further ungated call would widen the window in which a reused pid can be killed, so the census is
+ * locked here: every call site must be one of the registered functions, and exactly the four known sites may skip the
+ * gate. The stale stop is not proof-free either: it re-reads `/proc` and refuses a pid whose identity moved. */
+test('every stopWeb call site is registered, and exactly four skip the ownership gate', async () => {
   const census = new Map()
   for (const file of await walkFiles(SRC, { extensions: /\.ts$/ })) {
     const relative = path.relative(SRC, file).split(path.sep).join('/')
@@ -316,6 +317,7 @@ test('every stopWeb call site is registered, and exactly three skip the ownershi
   assert.deepEqual(registered, [
     ['connect/pipeline.ts:connectPipeline', { calls: 2, gated: false }],
     ['connect/restart.ts:runRestart', { calls: 1, gated: true }],
+    ['connect/stale.ts:resolveLeftoverInstance', { calls: 1, gated: false }],
     ['connect/stop.ts:runStopRemote', { calls: 1, gated: true }],
     ['host-lifecycle.ts:stopRemoteForIdle', { calls: 1, gated: true }],
     ['host-lifecycle.ts:teardownRuntime', { calls: 1, gated: false }],
@@ -323,17 +325,21 @@ test('every stopWeb call site is registered, and exactly three skip the ownershi
   const ungated = registered.filter(([, entry]) => entry.gated === false)
   assert.deepEqual(
     ungated.map(([key]) => key),
-    ['connect/pipeline.ts:connectPipeline', 'host-lifecycle.ts:teardownRuntime'],
-    'the three ungated calls live in exactly these two functions',
+    [
+      'connect/pipeline.ts:connectPipeline',
+      'connect/stale.ts:resolveLeftoverInstance',
+      'host-lifecycle.ts:teardownRuntime',
+    ],
+    'the four ungated calls live in exactly these three functions',
   )
   assert.equal(
     ungated.reduce((total, [, entry]) => total + entry.calls, 0),
-    3,
-    'only the three registered stopWeb calls may skip proveOwnership (security review M-3)',
+    4,
+    'only the four registered stopWeb calls may skip proveOwnership (security review M-3)',
   )
   assert.deepEqual(
     [...new Set(ungated.map(([key]) => key.split(':')[0]))],
-    ['connect/pipeline.ts', 'host-lifecycle.ts'],
+    ['connect/pipeline.ts', 'connect/stale.ts', 'host-lifecycle.ts'],
     'the ungated stopWeb calls exist in exactly these files',
   )
 })

@@ -38,9 +38,31 @@ export interface RestartRecord {
   reason?: string
   source?: string
 }
+/** The two questions the one mid-connect prompt can ask: a manual DSH this plugin did not start, or a live instance
+ * of this profile that the adoption probe could not prove usable (issue #103). */
+export type ConflictKind = 'foreign' | 'stale'
+/** Every answer the prompt accepts; `adopt` only exists for the stale kind, and the card offers the subset it may take. */
+export type ConflictAction = 'stop' | 'alongside' | 'cancel' | 'adopt'
+/** Why a live instance needs a decision: each one is a different remedy the card can explain. */
+export type StaleInstanceReason = 'unresponsive' | 'no-token' | 'non-loopback' | 'version-mismatch'
+/** The stale instance as the card renders it: what is running, and whether "take it over" can retry the probe. */
+export interface StaleInstanceView {
+  pid: number
+  port: number | null
+  origin: 'launch' | 'reattach'
+  version: string | null
+  reason: StaleInstanceReason
+  /** The only blocker is responsiveness and a token is known: a patient retry can still adopt it. */
+  adoptable: boolean
+}
 export interface ConflictView {
   detectedAt: string
+  kind: ConflictKind
+  /** The buttons the card offers; a stale card and a foreign card ask for different answers. */
+  actions: ConflictAction[]
   processes: { pid: number; command: string }[]
+  /** Non-null only for `kind: 'stale'`. */
+  stale: StaleInstanceView | null
 }
 /** The remote web this runtime currently knows about; cleared by every teardown. */
 export interface RemoteRuntime {

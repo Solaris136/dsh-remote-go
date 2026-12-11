@@ -72,18 +72,22 @@
   `a stop keeps kept-alongside for that same pid kept alongside but never launched`；
   `stop and restart refuse an empty profile, while the idle shape still allows one`；
   `the gate still answers every OwnershipReason literal, so the frozen table stays real`；
-  `every stopWeb call site is registered, and exactly three skip the ownership gate`。
+  `every stopWeb call site is registered, and exactly four skip the ownership gate`。
 - **代码位置**：`src/connect/pipeline.ts:148`、`:164`、`:354`、`:357`、`src/host-runtime.ts:281`、`:283`、
   `src/prompts.ts:124`、`:134`、`:194`、`:222`、`:251`、`:264`、`src/runtime/rules.ts:181`
-- **已知缺口（安全审查 M-3，P7b 登记，不改行为）**：有三处 `stopWeb` 调用**不经过** `proveOwnership`：
+- **已知缺口（安全审查 M-3，P7b 登记，0.3.4 追加一处）**：有四处 `stopWeb` 调用**不经过** `proveOwnership`：
   `src/connect/pipeline.ts:366`（adopt 到一个版本不匹配的旧实例后停止它）、`:395`（registry 里
-  "不可 adopt 的遗留实例"）和 `src/host-lifecycle.ts:393`（teardown 的 `stopRemote`）。三处与 `main` 同源，
-  都只信运行态/registry 记录里的 pid（`:395` 另核对 home/profile），没有 `/proc` 起始时间与命令行的复验。
+  "不可 adopt 的遗留实例"）、`src/host-lifecycle.ts:393`（teardown 的 `stopRemote`）和
+  `src/connect/stale.ts`（用户在「远端已有实例但接管没成功」的提问里选择「杀掉它并重启」）。前三处与 `main`
+  同源，都只信运行态/registry 记录里的 pid（`:395` 另核对 home/profile）；第四处是用户显式确认的动作，停止前
+  必读一次 `/proc` 身份并要求 dshHome/profile 仍是记录里的那个，身份不符即拒绝停止（PID 复用不会误杀）。
+  仍然没有 `/proc` 起始时间复验——记录里没有起始时间可用——所以它仍计入"绕过闸门"的清单。
   风险是 **pid 复用可能误杀**：记录写入后远端重启或 pid 回绕，停止信号会落到一个恰好复用了该 pid 的无关
-  进程上；`proveOwnership` 的 `pid-reused` 检查正是为这个窗口准备的，这三条路径绕过了它。为什么 P7b 不改：
-  让它们也走闸门会改变 connect/teardown 的停止时机与失败路径，超出"行为零变化"的边界；本次只做登记与
-  锁定——`every stopWeb call site is registered, and exactly three skip the ownership gate` 会枚举全部
-  `stopWeb` 调用点，多出第四处（或把已有闸门调用挪出闸门）立刻失败。后续收口时，pipeline 两处应先
+  进程上；`proveOwnership` 的 `pid-reused` 检查正是为这个窗口准备的。为什么这几条路径不走闸门：pipeline 的
+  两处与 teardown 一处早于 `launched`/`bound` 记录存在（让它们也走闸门会改变 connect/teardown 的停止时机与
+  失败路径），stale 一处则是用户显式选择、本来就没有"本连接启动过它"的记录。本次只做登记与锁定——
+  `every stopWeb call site is registered, and exactly four skip the ownership gate` 会枚举全部
+  `stopWeb` 调用点，多出第五处（或把已有闸门调用挪出闸门）立刻失败。后续收口时，pipeline 两处应先
   `rememberLaunched`/`rememberBound` 再 prove，teardown 一处需在清空 `remote` 之前保留 home/profile。
 - **`OwnershipReason` 理由码全集**（DECISIONS §H5：字面量逐字冻结；改动即改用户可见文案）：
 
@@ -230,9 +234,11 @@
 ### M4 — 远端进程以 run registry 为准
 
 - **不变量**：远端进程身份以 run registry 为准：原子写入（temp + rename）、只在确认停止后按 pid 删除、
-  残缺/旧格式记录仍能解析出 pid；pid 未知时才用就绪行 + `/proc` 反查作为最后手段。
+  残缺/旧格式记录仍能解析出 pid；记录还保存该实例自己的 `port` 与 `token`（0.3.4），所以接管一个健康实例
+  不再依赖共享 `logs/web.log` 的最后一行；pid 未知时才用就绪行 + `/proc` 反查作为最后手段。
 - **为什么**：registry 是唯一能证明"这个 pid 是本插件启动的"的持久证据。非原子写会留下半行，让 adopt
-  误读 pid；删早了会失去唯一的 pid；只信内存则本地进程重启后就再也找不到那个远端实例。
+  误读 pid；删早了会失去唯一的 pid；只信内存则本地进程重启后就再也找不到那个远端实例。共享日志是所有实例
+  共用的追加文件，`tail -n 1` 在多实例并存时会指向别人，把 port/token 与 registry 的 pid 错配。
 - **由谁保护**：`the run registry is written through a temp file and renamed`；
   `the launch script keeps its private files private and writes the registry atomically`；
   `resolveRemoteWeb recovers a new pid from a fresh readiness line`；
@@ -240,7 +246,8 @@
   `stopRemoteWeb keeps the run registry when the process does not confirm its stop`；
   `stop from remote-unreachable clears the stale registry and releases the link`；
   `a truncated registry that names no complete pid yields no record`；
-  `a run registry that does not parse still yields the pid it names`。
+  `a run registry that does not parse still yields the pid it names`；
+  `adoptRemoteWeb trusts the registry’s own token and port over the shared log tail`。
 - **代码位置**：`src/remote-web/registry.ts:5`、`:64`、`:174`、`src/remote-web/start.ts:143`、
   `src/remote-web/stop.ts:5`、`:23`、`:40`、`:47`
 - **状态**：COVERED

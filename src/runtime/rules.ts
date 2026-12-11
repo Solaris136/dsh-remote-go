@@ -238,7 +238,14 @@ export const TABLE: RuleTable = {
   'conflict.pending': {
     guard: (state) => (state.status === 'connecting' ? true : 'illegal-transition'),
     apply: (state, event) =>
-      move(state, { status: 'conflict-pending', progress: progressOf('remote-dsh-running', { count: event.count }) }),
+      move(state, {
+        status: 'conflict-pending',
+        // The card text differs by question: a manual DSH is a conflict, a live instance this plugin knows is a
+        // take-over decision (issue #103).
+        progress: progressOf(event.kind === 'stale' ? 'remote-dsh-stale' : 'remote-dsh-running', {
+          count: event.count,
+        }),
+      }),
     effects: () => EMIT_ONLY,
   },
   'conflict.answered': {

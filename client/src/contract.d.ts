@@ -68,10 +68,25 @@ interface RemoteView {
   startedAt: string | null
   viewRev: number
 }
-/** `HostView.conflict`: only non-null while `status === 'conflict-pending'`. */
+/** `HostView.conflict`: only non-null while `status === 'conflict-pending'`. `kind` and `actions` are absent on a Host
+ * older than 0.3.4, which only ever asked the foreign question. */
+type HostConflictKind = 'foreign' | 'stale'
+type HostConflictAction = 'stop' | 'alongside' | 'adopt' | 'cancel'
+/** `HostView.conflict.stale`: the live instance the take-over probe could not prove; only for the stale kind. */
+interface HostStaleView {
+  pid: number
+  port: number | null
+  origin: 'launch' | 'reattach'
+  version: string | null
+  reason: 'unresponsive' | 'no-token' | 'non-loopback' | 'version-mismatch'
+  adoptable: boolean
+}
 interface HostConflictView {
   detectedAt: string
+  kind?: HostConflictKind
+  actions?: HostConflictAction[]
   processes: { pid: number; command: string }[]
+  stale?: HostStaleView | null
 }
 /** `HostView.versionParity`: the local/remote version comparison the row renders. */
 interface VersionParityView {
@@ -108,6 +123,8 @@ interface HostView {
   idleMinutes: number
   autoReconnect: boolean
   hostKeyPolicy: 'first-use' | 'strict'
+  /** The remembered answer for a live remote instance the take-over probe could not prove (0.3.4; `ask` when absent). */
+  stalePolicy?: 'ask' | 'adopt' | 'stop' | 'alongside'
   targetVersion: string | null
   versionParity: VersionParityView
   lastOpenedAt: string | null
