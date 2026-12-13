@@ -157,6 +157,7 @@ export async function removeHost(ctx: ConnectCtx, id: string): Promise<{ ok: tru
   ctx.state.runtimes.delete(id)
   await ctx.store.removeHost(id)
   await ctx.secrets?.remove(id)
+  await ctx.secrets?.removeToken?.(id)
 
   if (ctx.state.activeHostId === id) ctx.state.activeHostId = null
   ctx.emitState()
@@ -172,6 +173,10 @@ export function setActiveHost(ctx: HostState & Reporter, id: string | null): voi
 export async function saveSettings(ctx: ConnectCtx, patch: unknown): Promise<Settings> {
   await ctx.init()
   const settings = await ctx.store.saveSettings(patch)
+  // Turning token persistence off must also forget the tokens already stored, or the next launch writes them again.
+  if (!settings.saveTokens && ctx.secrets) {
+    for (const host of ctx.store.listHosts()) await ctx.secrets.removeToken?.(host.id)
+  }
   for (const runtime of ctx.state.runtimes.values()) {
     if (runtime.status !== 'connected') continue
     if (settings.remoteHeartbeat.enabled) startRemoteHeartbeat(ctx, runtime)

@@ -8,7 +8,7 @@ describe('plugin entry', () => {
     const entry = await import('../../dist/src/index.js')
     assert.equal(entry.name, 'dsh-remote-go')
     assert.deepEqual([...entry.inject], ['webServer'])
-    assert.deepEqual([...entry.optional], ['connection', 'credentials'])
+    assert.deepEqual([...entry.optional], ['credentials'])
     assert.equal(typeof entry.apply, 'function')
   })
 })

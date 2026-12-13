@@ -1,5 +1,7 @@
 /** Read-only `~/.ssh/config` parsing and alias discovery for the `ssh_config(5)` subset; `Include`, `Match` and
- * `ProxyCommand` are reported, never guessed. */
+ * `ProxyCommand` are reported, never guessed. Effective values for a real connection come from `ssh -G` (`ssh-g.ts`);
+ * this parser stays as the dependency-free fallback and the alias list the host picker shows. */
+import { parseSshG, runSshG, type SshGRunner } from './ssh-g.js'
 
 /** One `Host` (or `Match`) block and the options that follow it. */
 export type SshConfigEntry = { patterns: string[]; negated: string[]; options: Record<string, string[]>; line: number }
@@ -44,8 +46,14 @@ export interface ResolvedSshAlias {
 type ConfigLine = { keyword: string; value: string }
 /** Options accepted by the resolution helpers. */
 export type SshResolveOptions = { home?: string }
-/** Options accepted by `resolveDestination`. */
-export type SshDestinationOptions = SshResolveOptions & { configText?: string }
+/** Options accepted by `resolveDestination` and `resolveEffectiveDestination`. */
+export type SshDestinationOptions = SshResolveOptions & {
+  configText?: string
+  /** The real config file; `ssh -G` reads it. Tests leave it unset and stay on the pure parser. */
+  configPath?: string
+  /** How `ssh -G` is read; defaults to the local OpenSSH client. */
+  sshG?: SshGRunner
+}
 
 const KNOWN_OPTIONS = new Set([
   'hostname',
@@ -272,6 +280,33 @@ export function resolveDestination(destination: unknown, options: SshDestination
     identityFiles,
     proxyJump: globals.proxyjump?.[0] ?? null,
     source: 'manual',
+  }
+}
+
+/** Resolve one destination against the real SSH configuration: aliases use `ssh -G` when the local client and config
+ * file are present, and fall back to the pure parser on any failure. Literal destinations keep the parser's deliberate
+ * behavior (no Host blocks), so typing an address never silently adopts an unrelated alias. */
+export async function resolveEffectiveDestination(
+  destination: unknown,
+  options: SshDestinationOptions = {},
+): Promise<ResolvedDestination> {
+  const fallback = resolveDestination(destination, options)
+  const configPath = typeof options.configPath === 'string' ? options.configPath.trim() : ''
+  if (fallback.alias === null || configPath === '') return fallback
+  const read = options.sshG ?? runSshG
+  const effective = parseSshG(await read(fallback.alias, configPath))
+  if (effective === null) return fallback
+  const home = options.home ?? '~'
+  return {
+    ...fallback,
+    host: effective.host ?? fallback.host,
+    user: effective.user ?? fallback.user,
+    port: effective.port ?? fallback.port,
+    identityFiles:
+      effective.identityFiles.length > 0
+        ? effective.identityFiles.map((value) => expandTilde(value, home))
+        : fallback.identityFiles,
+    proxyJump: effective.proxyJump,
   }
 }
 
