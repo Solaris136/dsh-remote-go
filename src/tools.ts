@@ -1,5 +1,6 @@
 /** The model-facing surface: the host list plus the entry that unlocks `remote_host_report`/`remote_exec`. The three
- * real tools sit behind a per-step `when` keyed by the calling agent, so their schemas are only paid after a reveal. */
+ * real tools sit behind one gate keyed by the calling agent — a scoped source on a 0.3 root registry, a per-step
+ * `when` on an older kernel — so their schemas are only paid after a reveal. */
 import { reportTool, REPORT_TOOL_NAME } from './tools-report.js'
 import { execTool, EXEC_TOOL_NAME } from './tools-exec.js'
 import {
@@ -20,6 +21,7 @@ import type {
   ToolLogger,
   ToolRegistrationOptions,
   ToolService,
+  ToolSource,
   ToolsRegistry,
 } from './tool-shared.js'
 import type { HostView } from './host-view.js'
@@ -237,7 +239,50 @@ interface RevealResult {
 }
 /** The three tools the entry unlocks, in the order the model should reach them. */
 const GATED_NAMES = [LIST_TOOL_NAME, REPORT_TOOL_NAME, EXEC_TOOL_NAME]
-/** Build the reveal entry: it owns no state, so what it reports and what the `when` conditions read cannot drift. */
+/** How many revealed Session ids stay remembered beside the object identities: a Host outlives its sessions, so the
+ * set is bounded and drops its oldest entry instead of growing with every conversation. */
+const REVEALED_ID_LIMIT = 4096
+/** Which agents called the entry. A WeakSet keeps an agent collectable, and the id set answers a kernel that asks
+ * about a different object than the tool call carried — both name the same Session. */
+interface RevealState {
+  add: (agent: unknown) => void
+  has: (agent: unknown) => boolean
+}
+/** The Session id an agent is known by, or null when the value names none. */
+function agentId(agent: unknown): string | null {
+  const id = typeof agent === 'object' && agent !== null ? (agent as { id?: unknown }).id : agent
+  return typeof id === 'string' && id !== '' ? id : null
+}
+function createRevealState(): RevealState {
+  const objects = new WeakSet<object>()
+  const ids = new Set<string>()
+  return {
+    add(agent) {
+      if (typeof agent === 'object' && agent !== null) objects.add(agent)
+      const id = agentId(agent)
+      if (id === null) return
+      if (ids.size >= REVEALED_ID_LIMIT) {
+        const oldest = ids.values().next()
+        if (oldest.done !== true) ids.delete(oldest.value)
+      }
+      ids.add(id)
+    },
+    has(agent) {
+      if (typeof agent === 'object' && agent !== null && objects.has(agent)) return true
+      const id = agentId(agent)
+      return id !== null && ids.has(id)
+    },
+  }
+}
+/** One source over the gated definitions: the kernel asks it once per viewing scope, so an agent that never called the
+ * entry is offered nothing and pays no schema for the three tools. */
+function revealSource(gated: Map<string, ToolDefinition>, reveal: RevealState): ToolSource {
+  return {
+    get: (name, scope) => (reveal.has(scope) ? gated.get(name) : undefined),
+    getAll: (scope) => (reveal.has(scope) ? [...gated.values()] : []),
+  }
+}
+/** Build the reveal entry: it owns no state, so what it reports and what the gate reads cannot drift. */
 function revealTool(options: {
   logger?: ToolLogger
   /** Record the calling agent and answer the gated tools that actually registered. */
@@ -312,24 +357,24 @@ function toolsService(ctx: ToolContext | null | undefined): ToolsRegistry | null
     return null
   }
 }
-/** Register every model tool on one context and hand back the disposer. Only the three real ones carry the `when`
- * condition, so a kernel that refuses one costs that tool only. */
+/** Register every model tool on one context and hand back the disposer. The three real ones share one gate, so a
+ * kernel that refuses it costs the three tools (and is logged), never the entry or the plugin. */
 function registerOn(
   ctx: ToolContext,
   tools: ToolsRegistry,
   options: HostToolsOptions,
   logger: ToolLogger,
-  revealed: WeakSet<object>,
+  reveal: RevealState,
 ): () => void {
   return ctx.effect(() => {
     const disposers: (() => void)[] = []
-    /** The names this apply really registered: a kernel that refuses one must not be advertised. */
+    /** The names this apply really offered: a kernel that refuses one must not be advertised. */
     const added = new Set<string>()
-    // The `when` of the three real tools: per step, so an agent that never revealed cannot call one even by name.
-    const onDemand = (context: { agent?: unknown } | undefined): boolean => {
-      const agent = context?.agent
-      return typeof agent === 'object' && agent !== null && revealed.has(agent)
-    }
+    const gated = new Map<string, ToolDefinition>([
+      [LIST_TOOL_NAME, listTool({ service: options.service, logger })],
+      [REPORT_TOOL_NAME, reportTool({ service: options.service, logger })],
+      [EXEC_TOOL_NAME, execTool({ service: options.service, logger, allowWrite: options.exec?.allowWrite === true })],
+    ])
     const add = (definition: ToolDefinition, when?: ToolRegistrationOptions['when']): boolean => {
       try {
         const dispose = when === undefined ? tools.register(definition) : tools.register(definition, { when })
@@ -343,15 +388,30 @@ function registerOn(
         return false
       }
     }
-    add(listTool({ service: options.service, logger }), onDemand)
-    add(reportTool({ service: options.service, logger }), onDemand)
-    add(execTool({ service: options.service, logger, allowWrite: options.exec?.allowWrite === true }), onDemand)
+    const include = tools.include
+    if (typeof include === 'function') {
+      // A root registry (0.3.0+) selects entries per scope, so the three live in an included source and the kernel never
+      // declares them for an agent that did not ask. One call covers all three: a refusal fails closed — nothing gated is
+      // offered — rather than weakening the gate into an unconditional registration.
+      try {
+        const dispose = include.call(tools, revealSource(gated, reveal))
+        if (typeof dispose === 'function') disposers.push(dispose)
+        for (const name of gated.keys()) added.add(name)
+        logger.info?.(`model tools offered through a scoped source: ${[...gated.keys()].join(', ')}`)
+      } catch (error) {
+        logger.warn?.('[dsh-remote-go] could not include the scoped tool source:', error)
+      }
+    } else {
+      // A pre-0.3 root registry asks per step instead: its `when` is the same gate, so the three stay hidden all the same.
+      const onDemand = (context?: { agent?: unknown }): boolean => reveal.has(context?.agent)
+      for (const definition of gated.values()) add(definition, onDemand)
+    }
     // The entry itself is never hidden: it is the only thing a fresh session sees, and how the others are found.
     add(
       revealTool({
         logger,
         onReveal: (agent) => {
-          if (typeof agent === 'object' && agent !== null) revealed.add(agent)
+          reveal.add(agent)
           return GATED_NAMES.filter((name) => added.has(name))
         },
         writeEnabled: () => options.exec?.allowWrite === true,
@@ -375,14 +435,14 @@ function registerOn(
 export function registerHostTools(ctx: ToolContext, options: HostToolsOptions): () => void {
   const logger = options?.logger ?? console
   // The reveal state belongs to the plugin instance, not one apply: a replaced `tools` re-applies the fiber, and a
-  // WeakSet created inside the effect would re-hide tools a session had unlocked. A WeakSet keeps agents collectable.
-  const revealed = new WeakSet<object>()
+  // state created inside the effect would re-hide tools a session had unlocked.
+  const reveal = createRevealState()
   if (typeof ctx?.inject === 'function') {
     if (toolsService(ctx) === null) {
       logger.info?.('tools service is not ready yet; the model tools register once it is')
     }
     const fiber = ctx.inject(['tools'], (scoped) =>
-      registerOn(scoped, scoped.tools as ToolsRegistry, options, logger, revealed),
+      registerOn(scoped, scoped.tools as ToolsRegistry, options, logger, reveal),
     )
     return () => {
       try {
@@ -398,5 +458,5 @@ export function registerHostTools(ctx: ToolContext, options: HostToolsOptions): 
     logger.info?.('no tools service in this composition; the model tools are not registered')
     return () => {}
   }
-  return registerOn(ctx, tools, options, logger, revealed)
+  return registerOn(ctx, tools, options, logger, reveal)
 }

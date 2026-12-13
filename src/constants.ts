@@ -9,7 +9,7 @@ export const PLUGIN_ID = 'dsh-remote-go'
 /** Environment marker every DSH process this plugin launches carries, so the foreign-process scan can tell the
  * plugin's own npx launch apart from a manual `dsh` (issue #97). It is inherited through npx into the final node. */
 export const REMOTE_OWNED_ENV = 'DSH_REMOTE_GO_OWNED'
-export const PLUGIN_VERSION = '0.3.4'
+export const PLUGIN_VERSION = '0.3.5'
 export const MIN_DSH_VERSION = '0.2.2-rc.3'
 /** The Host ↔ Client contract (docs/api.md): 2.13 adds `HostView.stalePolicy`, the `conflict` kind/actions/stale
  * fields and the `remote-dsh-stale` / `remote-ui-slow` codes without removing anything, so an older Client keeps

@@ -7,6 +7,29 @@
 本文件记录用户可感知的变更，格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)，日期为 `YYYY-MM-DD`。
 
+## [0.3.5] - 2026-12-13
+
+三个模型工具在 DSH 0.3 上又真的「默认隐藏」了；兼容声明从无上界收成有界区间，插件索引页也不再整篇渲染 README。
+
+### 修复
+
+- **按需隐藏在新内核上恢复**：DSH 0.2.3-alpha.2 移除了 `register(tool, { when })` 与 `ToolActivation*`，原来的门控在
+  0.3.0 上只是被**静默忽略**——没调用 `remote_tools` 的会话也能直接调 `remote_hosts_list` /
+  `remote_host_report` / `remote_exec`。现在三个工具装进一个按调用方 agent 求值的源，经
+  `ctx.tools.include(source)` 交给根注册表，内核每次查询带着 agent 调 `get` / `getAll`，未解锁时返回空：既不进
+  工具声明，也不进分发。0.2.2-rc.3～0.2.3-alpha.1 仍走每步评估的 `when`；`include` 被拒绝时失败关闭，只留入口。
+- **解锁状态按会话 id 也认**：除 `WeakSet` 外另记一个有界 Session id 集合（上限 4096，淘汰最旧），内核用另一个
+  对象代表同一会话时仍然命中。
+
+### 变更
+
+- **`engines.dsh` 收成有界区间** `>=0.2.2-rc.3 <0.4.0`：0.4 起需要重新验证，而不是由插件替用户默认「继续兼容」。
+- **插件索引页不再整篇渲染 README**：新增 `docs/DETAIL.md` / `docs/DETAIL.zh.md`，由 `locale/*.json` 的
+  `meta.detail` 声明，页面只留三步用法与三条注意事项；两个文件进 `files`，`pack:check` 把它们当运行时资源而不是
+  开发文档。
+- **CI 增加 `newest` 腿**：`scripts/harness-version.mjs --newest` 钉住最新已验证版本（当前 `0.3.0-rc.1`），装该
+  harness 跑同一组外部集成；常量越出 `engines.dsh` 时该脚本直接失败。
+
 ## [0.3.4] - 2026-12-11
 
 远端「已有存活实例但接管没成功」时的行为修复：插件不再静默另起一个实例、把旧进程留成孤儿，而是停下来让你选。

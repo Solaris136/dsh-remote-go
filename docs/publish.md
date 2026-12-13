@@ -43,9 +43,12 @@ pnpm run verify   # 仓库规范 + 格式 + 语法 + workflow + 打包 + 覆盖�
 ## 2. 通过 GitHub Actions 发布（推荐）
 推送到 `release` 分支后，[`release.yml`](../.github/workflows/release.yml) 依次：
 1. 检出代码、安装依赖（`--frozen-lockfile --ignore-scripts`），用 `pnpm run build:vendor` + `git diff --exit-code -- vendor/`
-   确认提交的 vendor 产物可从锁定的 ssh2 重建；安装按 `engines.dsh` 解析出的 DSH harness 与 Chrome，然后跑与 PR
-   完全相同的门禁：`pnpm run gate`（仓库规范 / 格式 / 语法 / workflow / 打包 / 覆盖率）+ 无外部依赖组
-   `pnpm run test:integration:local` + 严格模式（`DSH_E2E_STRICT=1`）的 `pnpm run test:integration:external`。
+   确认提交的 vendor 产物可从锁定的 ssh2 重建；安装按 `engines.dsh` 下限（`scripts/harness-version.mjs`）解析出的
+   DSH harness 与 Chrome，然后跑与 PR 完全相同的门禁：`pnpm run gate`（仓库规范 / 格式 / 语法 / workflow / 打包 /
+   覆盖率）+ 无外部依赖组 `pnpm run test:integration:local` + 严格模式（`DSH_E2E_STRICT=1`）的
+   `pnpm run test:integration:external`。CI 另有一条 `newest` 腿装
+   `scripts/harness-version.mjs --newest` 钉住的最新已验证版本（当前 `0.3.0-rc.1`），跑同一组外部集成——升 DSH
+   兼容声明时，那个常量要和验证一起改。
 2. 从 `package.json` 读取版本；`npm view <name>@<version>` 已存在则跳过发布（只补 tag / Release）。
 3. `pnpm pack` 后对 tarball 再校验（`pack:check:tarball`）：`pack` 的 `prepack` 会先 `pnpm build` 并跑
    `verify-artifacts`，所以 tarball 里的 `dist/` 一定是本次构建产物，且不含任何 `.ts`；入口是根目录的

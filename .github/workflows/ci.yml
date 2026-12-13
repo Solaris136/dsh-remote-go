@@ -137,6 +137,70 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The verify job above proves the advertised floor (engines.dsh). DSH's plugin-facing surfaces keep moving between
+  # releases — 0.2.3-alpha.2 replaced the per-step tool condition with scoped root registries, for one — so this leg
+  # installs the newest DSH this repository claims, and fails the PR when the plugin stops loading or driving it.
+  newest:
+    name: Newest DSH (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DSH_E2E_STRICT: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies (no lifecycle scripts)
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Resolve the newest tested DSH version
+        id: harness-version
+        # Pinned in scripts/harness-version.mjs and refused when it leaves engines.dsh, so the leg cannot silently test
+        # a version the plugin no longer claims.
+        run: |
+          version="$(node scripts/harness-version.mjs --newest)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the DSH harness cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/harness
+          key: dsh-harness-newest-v1-${{ runner.os }}-node24-${{ steps.harness-version.outputs.version }}
+
+      - name: Install the newest DSH harness
+        env:
+          DSH_HARNESS_VERSION: ${{ steps.harness-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/harness"
+          cd "$RUNNER_TEMP/harness"
+          if [ ! -f node_modules/@deepseek-ai/dsh/lib/bin.js ]; then
+            npm init -y >/dev/null
+            npm install --no-fund --no-audit --loglevel=error "@deepseek-ai/dsh@$DSH_HARNESS_VERSION"
+          fi
+          node node_modules/@deepseek-ai/dsh/lib/bin.js --version
+
+      - name: Setup Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+
+      # The same external suite the floor leg runs: the local API, the same-origin proxy, a real `dsh web`, the browser
+      # carriers, the reveal-gated model tools and stop-remote's browser flow. Strict mode keeps it from no-opping.
+      - name: Browser and harness E2E on the newest DSH (strict)
+        env:
+          DSH_CLI_JS: ${{ runner.temp }}/harness/node_modules/@deepseek-ai/dsh/lib/bin.js
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+        run: pnpm run test:integration:external
+
   windows:
     name: Tests (windows-latest, Node 24)
     runs-on: windows-latest
