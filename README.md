@@ -4,7 +4,7 @@
 
 **English** — Open a remote DSH from your local DSH over SSH: one host switcher, the remote UI in the whole window, a plugin-managed Node + npx runtime pinned to the local version, and data kept in the remote `~/.dsh`.
 
-[![CI](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml) [![CodeQL](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](#远端要求) [![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.3-blueviolet.svg)](#远端要求)
+[![CI](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml) [![CodeQL](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](#远端要求) [![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.3%20%3C0.4.0-blueviolet.svg)](#远端要求)
 
 ## 它做什么
 
@@ -43,7 +43,7 @@ dsh plugin --profile web add dsh-remote-go
 | 磁盘 | 约 400 MB 可用空间 |
 | 命令 | `curl` 或 `wget`（下载 Node、探活界面） |
 | 运行时 | glibc ≥ 2.28；musl（如 Alpine）会明确失败 |
-| 本机 | DSH ≥ 0.2.2-rc.3、Node ≥ 24 |
+| 本机 | DSH `>=0.2.2-rc.3 <0.4.0`（0.2.2-rc.3 起、0.4.0 前）、Node ≥ 24 |
 
 - 首次连接把 Node 解压到 `~/.dsh/remote-go/node`，并把 `@deepseek-ai/dsh@<本机版本>` 装进远端 npx 缓存，之后走缓存；本机版本必须已发布到 npm。
 - 远端 `~/.dsh` 就是该用户自己的 DSH 主目录，插件不复制、不隔离；插件自己的文件固定在 `~/.dsh/remote-go/`（日志、run registry、托管 Node、下载暂存）。`profile` 默认 `web`，可在设置里改。

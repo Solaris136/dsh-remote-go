@@ -45,6 +45,7 @@ function hostView(overrides = {}) {
 function makeHarness(options = {}) {
   const registered = new Map()
   const whens = new Map()
+  const sources = []
   const labels = []
   const logs = []
   const injects = []
@@ -56,6 +57,14 @@ function makeHarness(options = {}) {
     snapshot: () => ({ hosts: views }),
     ...(options.service ?? {}),
   }
+  // Definition-shape assertions need the gated definitions themselves, and a scoped source only answers an agent that
+  // revealed: the harness reveals its own fixture agent. It is not the agent any test asserts about, and the reveal is
+  // synchronous — the entry adds the agent before its first `await`.
+  const probe = { id: '__fixture_probe__' }
+  const revealProbe = () => {
+    const entry = registered.get(REVEAL_TOOL_NAME)
+    if (entry && sources.length > 0) void entry.execute({}, { agent: probe })
+  }
   const tools = {
     register(definition, registration = {}) {
       assert.equal(registered.has(definition.name), false, `duplicate tool ${definition.name}`)
@@ -66,6 +75,19 @@ function makeHarness(options = {}) {
         whens.delete(definition.name)
       }
     },
+    // A 0.3 root registry selects entries per viewing scope instead of per step. `legacy: true` models a pre-0.3
+    // kernel, which has no `include` at all: the plugin then has to fall back to its `when` condition.
+    ...(options.legacy === true
+      ? {}
+      : {
+          include(source) {
+            sources.push(source)
+            return () => {
+              const index = sources.indexOf(source)
+              if (index >= 0) sources.splice(index, 1)
+            }
+          },
+        }),
   }
   const logger = {
     info: (...args) => logs.push(['info', ...args]),
@@ -88,7 +110,11 @@ function makeHarness(options = {}) {
       injects.push(names)
       const fiber = {
         disposed: false,
-        deliver: () => callback(childCtx),
+        deliver: () => {
+          callback(childCtx)
+          // Every delivery re-registers from scratch: the fixture agent has to be revealed again for the new source.
+          revealProbe()
+        },
         dispose() {
           fiber.disposed = true
           if (options.fiberDisposeThrows === true) throw new Error('fiber dispose failed')
@@ -107,9 +133,12 @@ function makeHarness(options = {}) {
     },
   }
   const dispose = registerHostTools(ctx, { service, logger })
+  /** The definition the plugin offers under `name`, whether it was registered directly or served by an included source. */
+  const definitionOf = (name) => registered.get(name) ?? sources.map((source) => source.get(name, probe)).find(Boolean)
   return {
     registered,
     whens,
+    sources,
     labels,
     logs,
     injects,
@@ -117,8 +146,19 @@ function makeHarness(options = {}) {
     service,
     logger,
     dispose,
-    list: registered.get(LIST_TOOL_NAME),
-    reveal: registered.get(REVEAL_TOOL_NAME),
+    probe,
+    definitionOf,
+    /** The names one agent may call, gated tools first: whatever a source answers for it, then the entry. */
+    visible: (agent) => [
+      ...GATED_TOOLS.filter((name) => sources.some((source) => source.get(name, agent) !== undefined)),
+      ...registered.keys(),
+    ],
+    get list() {
+      return definitionOf(LIST_TOOL_NAME)
+    },
+    get reveal() {
+      return registered.get(REVEAL_TOOL_NAME)
+    },
   }
 }
 // Validate one result against the tool's declared `output.schema` the way the kernel does: required fields present,
@@ -150,8 +190,9 @@ function assertMatchesSchema(schema, value, path = 'value') {
   else if (schema.type === 'number') assert.equal(typeof value, 'number', `${path} must be a number`)
   else if (schema.type === 'boolean') assert.equal(typeof value, 'boolean', `${path} must be a boolean`)
 }
-// The three tools the reveal entry unlocks. Every one is registered at mount behind a `when` condition, so a session
-// that never reveals never sees their schemas and cannot call them.
+// The three tools the reveal entry unlocks. Every one sits behind the same gate — a scoped source on a 0.3 root
+// registry, a per-step `when` on an older kernel — so a session that never reveals never sees their schemas and cannot
+// call them.
 const GATED_TOOLS = ['remote_hosts_list', 'remote_host_report', 'remote_exec']
 /** The credentials, fingerprints and key material that must never appear in a result. */
 const FORBIDDEN = [
@@ -176,7 +217,8 @@ function assertNoSecrets(value) {
 
 test('the host list registers with a read-only contract and a working disposer', () => {
   const harness = makeHarness()
-  assert.deepEqual([...harness.registered.keys()], [...GATED_TOOLS, REVEAL_TOOL_NAME])
+  assert.deepEqual([...harness.registered.keys()], [REVEAL_TOOL_NAME], 'only the entry is registered directly')
+  assert.equal(harness.sources.length, 1, 'the three gated tools reach the root through one scoped source')
   assert.deepEqual(harness.injects, [['tools']], 'registration goes through the injected service')
   assert.ok(harness.labels.includes('dsh-remote-go: model tools'))
 
@@ -196,8 +238,8 @@ test('the host list registers with a read-only contract and a working disposer',
   assert.equal(definition.timeoutMs, undefined, 'a body with no cancellable wait must not promise a timeout')
   assert.equal(definition.isConcurrencySafe(), true, 'the read-only tool may run in parallel')
   assert.ok(
-    harness.logs.some((line) => line[0] === 'info' && /model tool registered: remote_hosts_list/.test(line[1])),
-    'a startup log must say the tool is registered',
+    harness.logs.some((line) => line[0] === 'info' && /remote_hosts_list/.test(line[1])),
+    'a startup log must say the tool is offered, whether through the source or a direct registration',
   )
 
   // `ctx.inject` hands back the fiber, so the disposer must
@@ -207,6 +249,7 @@ test('the host list registers with a read-only contract and a working disposer',
   assert.equal(harness.fibers.length, 1)
   assert.equal(harness.fibers[0].disposed, true, 'the parked fiber must be disposed')
   assert.equal(harness.registered.size, 0, 'unloading the plugin must remove the tool')
+  assert.equal(harness.sources.length, 0, 'and must give the included source back')
 })
 
 test('a failed fiber disposal is contained and lets the rest of the unload run', () => {
@@ -228,7 +271,8 @@ test('the tool is registered through ctx.inject even when the service is already
   // re-apply; a one-shot `ctx.get` fast path would go stale.
   const harness = makeHarness()
   assert.deepEqual(harness.injects, [['tools']])
-  assert.equal(harness.registered.size, 4, 'three gated tools plus the entry they are reached through')
+  assert.equal(harness.registered.size, 1, 'the entry they are reached through')
+  assert.deepEqual(harness.visible(harness.probe), [...GATED_TOOLS, REVEAL_TOOL_NAME], 'plus the three gated tools')
 })
 
 test('a tools service that arrives later still gets the tool', () => {
@@ -239,13 +283,11 @@ test('a tools service that arrives later still gets the tool', () => {
     'the parked state is logged, not silent',
   )
   harness.fibers[0].deliver()
-  assert.deepEqual(
-    [...harness.registered.keys()],
-    [...GATED_TOOLS, REVEAL_TOOL_NAME],
-    'the parked fiber registers on arrival',
-  )
+  assert.deepEqual([...harness.registered.keys()], [REVEAL_TOOL_NAME], 'the parked fiber registers on arrival')
+  assert.deepEqual(harness.visible(harness.probe), [...GATED_TOOLS, REVEAL_TOOL_NAME], 'with the scoped source')
   harness.dispose()
   assert.equal(harness.registered.size, 0)
+  assert.equal(harness.sources.length, 0)
 })
 
 test('a composition without ctx.inject falls back to the lookup', () => {
@@ -263,10 +305,15 @@ test('a composition without ctx.inject falls back to the lookup', () => {
 
   // Service present: register directly against it, and the result is disposable too.
   const registered = new Map()
+  const sources = []
   const tools = {
     register(definition) {
       registered.set(definition.name, definition)
       return () => registered.delete(definition.name)
+    },
+    include(source) {
+      sources.push(source)
+      return () => sources.splice(sources.indexOf(source), 1)
     },
   }
   const direct = registerHostTools(
@@ -279,9 +326,16 @@ test('a composition without ctx.inject falls back to the lookup', () => {
     },
     { service, logger: { info() {}, warn() {} } },
   )
-  assert.deepEqual([...registered.keys()], [...GATED_TOOLS, REVEAL_TOOL_NAME])
+  const probe = { id: '__direct_probe__' }
+  void registered.get(REVEAL_TOOL_NAME).execute({}, { agent: probe })
+  assert.deepEqual([...registered.keys()], [REVEAL_TOOL_NAME])
+  assert.deepEqual(
+    sources[0].getAll(probe).map((entry) => entry.name),
+    [...GATED_TOOLS],
+  )
   direct()
   assert.equal(registered.size, 0)
+  assert.equal(sources.length, 0)
 
   // A lookup that throws is the same "missing" case: never park the plugin on it.
   const throwing = registerHostTools(
@@ -317,6 +371,39 @@ test('a kernel that refuses the definition costs the tool, never the plugin', ()
   assert.equal(warnings.length, 4, 'each refused definition is reported, and none stops the plugin')
   assert.ok(warnings.some((warning) => /could not register remote_hosts_list/.test(String(warning[0]))))
   assert.equal(typeof fiber, 'function')
+})
+
+test('a root registry that refuses the scoped source fails closed instead of exposing the three tools', async () => {
+  const warnings = []
+  const registered = new Map()
+  const ctx = {
+    inject: (_names, callback) =>
+      callback({
+        tools: {
+          register(definition) {
+            registered.set(definition.name, definition)
+            return () => registered.delete(definition.name)
+          },
+          include() {
+            throw new Error('conflicting entry')
+          },
+        },
+        effect: (execute) => execute(),
+      }),
+  }
+  const dispose = registerHostTools(ctx, {
+    service: { snapshot: () => ({ hosts: [] }) },
+    logger: { info() {}, warn: (...a) => warnings.push(a) },
+  })
+  assert.deepEqual([...registered.keys()], [REVEAL_TOOL_NAME], 'only the entry survives the refusal')
+  assert.ok(
+    warnings.some((line) => /could not include the scoped tool source/.test(String(line[0]))),
+    'the refusal is logged, not swallowed',
+  )
+  const value = await registered.get(REVEAL_TOOL_NAME).execute({}, { agent: { id: 'agent_a' } })
+  assert.deepEqual(value.revealed, [], 'nothing may be advertised as unlocked')
+  assert.deepEqual(value.available, [REVEAL_TOOL_NAME])
+  assert.doesNotThrow(() => dispose())
 })
 
 test('an unregister that throws is contained like every other teardown failure', () => {
@@ -356,15 +443,46 @@ test('an unregister that throws is contained like every other teardown failure',
 
 // ---- on-demand reveal ------------------------------------------------------------------------
 
-test('all three tools are suspended behind one condition until the entry is called', async () => {
+test('the scoped source offers the three tools only to an agent that called the entry', async () => {
   const harness = makeHarness()
   const agentA = { id: 'agent_a' }
   const agentB = { id: 'agent_b' }
+  assert.deepEqual([...harness.registered.keys()], [REVEAL_TOOL_NAME], 'the entry is the only unconditional tool')
+  const source = harness.sources[0]
+  assert.deepEqual(source.getAll(agentA), [], 'nothing is declared for an agent that never revealed')
+  assert.equal(source.get(LIST_TOOL_NAME, agentA), undefined, 'and a call by name resolves nothing')
+
+  const first = await harness.reveal.execute({}, { agent: agentA })
+  assert.equal(first.ok, true)
+  assert.deepEqual(first.revealed, GATED_TOOLS)
+  assert.deepEqual(first.available, [LIST_TOOL_NAME, REPORT_TOOL_NAME, EXEC_TOOL_NAME, REVEAL_TOOL_NAME])
   assert.deepEqual(
-    [...harness.registered.keys()],
-    [...GATED_TOOLS, REVEAL_TOOL_NAME],
-    'the definitions are registered up front: a `when` condition, not late registration, is the gate',
+    source.getAll(agentA).map((entry) => entry.name),
+    [...GATED_TOOLS],
+    'the revealing agent sees them',
   )
+  assert.deepEqual(source.getAll(agentB), [], 'another conversation stays hidden')
+  assert.deepEqual(source.getAll(), [], 'and the unscoped context is offered nothing either')
+  // A kernel that asks with a different object naming the same Session still gets them: the id is remembered too.
+  assert.deepEqual(
+    source.getAll({ id: 'agent_a' }).map((entry) => entry.name),
+    [...GATED_TOOLS],
+  )
+
+  const second = await harness.reveal.execute({}, { agent: agentA })
+  assert.deepEqual(second.revealed, GATED_TOOLS, 'the entry is idempotent')
+  assert.equal(harness.sources.length, 1, 'and includes nothing twice')
+
+  harness.dispose()
+  assert.equal(harness.registered.size, 0, 'unloading removes the entry with the rest')
+})
+
+test('a pre-0.3 root registry keeps its per-step condition as the gate', async () => {
+  const harness = makeHarness({ legacy: true })
+  const agentA = { id: 'agent_a' }
+  const agentB = { id: 'agent_b' }
+  assert.equal(harness.sources.length, 0, 'that kernel has no source to include')
+  assert.deepEqual([...harness.registered.keys()], [...GATED_TOOLS, REVEAL_TOOL_NAME], 'all four are registered')
   assert.equal(harness.whens.size, 3, 'one condition per suspended tool')
   assert.equal(harness.whens.has(REVEAL_TOOL_NAME), false, 'the entry itself is always offered')
   for (const name of GATED_TOOLS) {
@@ -372,17 +490,11 @@ test('all three tools are suspended behind one condition until the entry is call
   }
 
   const first = await harness.reveal.execute({}, { agent: agentA })
-  assert.equal(first.ok, true)
   assert.deepEqual(first.revealed, GATED_TOOLS)
-  assert.deepEqual(first.available, [LIST_TOOL_NAME, REPORT_TOOL_NAME, EXEC_TOOL_NAME, REVEAL_TOOL_NAME])
   for (const name of GATED_TOOLS) {
     assert.equal(harness.whens.get(name)({ agent: agentA }), true, `${name} is admitted for the revealing agent`)
     assert.equal(harness.whens.get(name)({ agent: agentB }), false, 'another conversation stays hidden')
   }
-
-  const second = await harness.reveal.execute({}, { agent: agentA })
-  assert.deepEqual(second.revealed, GATED_TOOLS, 'the entry is idempotent')
-  assert.equal(harness.registered.size, 4, 'and registers nothing twice')
 
   harness.dispose()
   assert.equal(harness.registered.size, 0, 'unloading removes every tool with the rest')

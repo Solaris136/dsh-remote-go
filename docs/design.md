@@ -169,7 +169,7 @@
 
 本地会话里的模型不需要用户先点主机条就能知道「有哪些主机、哪台连着、那台为什么失败」，必要时还能在**已连接**的主机上跑一条命令。Host 半端向 DSH 的 `tools` 服务注册四个定义：`remote_tools`（入口）加 `remote_hosts_list` / `remote_host_report` / `remote_exec`。它们只注册在**本地 Host**（浏览器半端是 UI bundle，远端 DSH 也不加载本插件），所以远端会话看不到它们，也不新增 HTTP 路由。
 
-- **默认全部隐藏，只留一个入口**：三个真工具在装配时就注册，但都带 `when` 条件（`ToolRegistrationOptions.when`）。DSH 的 `ToolsService.resolve()` 在**每一步**的模型请求前评估一次，`false` 时既不出现在工具声明里、也不进入分发（`executable()` 判 `UNKNOWN_TOOL`），所以没解锁的会话不为 schema 付任何上下文。`remote_tools` 不带条件：它是唯一默认可见的东西，也是三个工具的发现入口；调用它把**当前 agent** 记进 `WeakSet`，解锁因此是**按 agent** 的（正常的「一个会话一个 agent」下等价于按会话；同一个窗口里新建的子代理仍看不到），并在**下一步**生效。解锁状态只活在进程内，插件重载即回收。
+- **默认全部隐藏，只留一个入口**：三个真工具的可见性由**按 agent 求值的门控**决定。DSH 0.3.0 的根注册表提供 `ctx.tools.include(source)`：内核**每次查询**都带着查看方 agent 调 `get` / `getAll`，未解锁时返回空，于是三个工具既不进声明、也解析不到定义（判 `UNKNOWN_TOOL`），所以没解锁的会话不为 schema 付任何上下文。0.2.2-rc.3～0.2.3-alpha.1 的内核没有 `include`，退回 `ToolRegistrationOptions.when`（每步评估一次；0.2.3-alpha.2 起 DSH 已移除该方法，这只是兼容路径）。`include` 被根注册表拒绝时**失败关闭**：只留入口，三个工具一个都不广告，不会退化成无条件注册。`remote_tools` 不带条件：它是唯一默认可见的东西，也是三个工具的发现入口；调用它把**当前 agent** 记进 `WeakSet`，并记下它的 Session id（内核若用另一个对象代表同一会话也能命中），解锁因此是**按 agent** 的（正常的「一个会话一个 agent」下等价于按会话；同一个窗口里新建的子代理仍看不到），并在**下一步**生效。解锁状态只活在进程内，插件重载即回收。
 - `remote_hosts_list`（只读）：参数只有 `includeDisconnected`（默认 true）；返回 `{ ok, hosts, count, connected, truncated? }`（最多 500 行，超出时 `truncated` 为 true），每行 `id` / 名字 / 状态 / 是否已连接 / 地址 / 可能存在的 SSH 用户 / 端口 / 最近一次失败 / 当前进度码 / 远端 DSH 版本。用户与端口是接口事实、不是秘密（`host-view.ts` 明确写了）；没有它们，模型能看见主机却说不清在说哪一条连接，也没法把「这台」和体检结果对上。声明 `isConcurrencySafe`；**不声明 `timeoutMs`**——只有一次本地快照读取加同步投影。
 - `remote_host_report`（只读）：参数 `id` / `parts`（`checks` / `logs`，默认两者）/ `limit`（日志条数 1–60，默认 40）。`checks` 来自 `diagnose()` 的十项体检（SSH 可达、认证、主机指纹、隧道、远端服务、远端界面、远端 Node、版本、模型凭据、桌面守卫），`logs` 来自 `logView()` 环形缓冲的尾部。`diagnose()` 的 detail 会把运行时指纹**原文**拼进去（`diagnostics.ts`），所以它的每个字符串都走与清单同一条 `safeText` 出口；体检不新建连接，因此同样并发安全、不声明 `timeoutMs`。
 - `remote_exec`（受控写入口）：参数 `id` / `command` / `mode`（`read` 默认、`write`）/ `confirm` / `timeoutMs`（默认 20s，上限 120s）/ `maxBytes`（每流默认 32KB）。它**复用主机条已经认证好的 SSH 会话**（`runtime.ssh.exec`），从不自己拨号、不认证、不读 known_hosts；主机没连上直接拒绝。`read` 模式把命令按 `;` / `&&` / `||` / `|` 切段，要求每段首个 token 落在只读程序允许列表里（`ls` / `cat` / `tail` / `grep` / `ps` / `df`…，`systemctl` 只认查询子命令，`journalctl` 拒绝 `--vacuum` 之类），并拒绝重定向、`$( )`、反引号与行内赋值——这是**收窄**，不是沙箱，真正的边界是「只有已连接的主机」。`write` 模式要两个人类开关同时成立：插件配置 `exec.allowWrite === true` 与调用参数 `confirm: true`。远端输出按不可信数据走完 strip-ANSI → `redactText` → 指纹/私钥路径抹除 → `maxBytes` 截断；超时是**结果字段**（`timedOut`）而不是异常。
@@ -375,6 +375,9 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
 - 远端界面只绑 `127.0.0.1`，经 SSH 隧道访问；本地 HTTP API 与同源代理只挂在本机 DSH Web 服务上。
 - 准入与 DSH 自带路由一致：每条请求先进 `ctx.connection.requestRejection`（Host/Origin 栅栏 + 浏览器会话），
   内核没有该服务时退回插件自己的栅栏（旧内核仍可用）。`/health` 不要求会话，但仍过 Host/Origin 栅栏。
+  DSH 0.3 起还有一层更早的**路由级**鉴权（`webServer.register` 的 `auth`，默认 `required`）：API 前缀按路径判定，
+  只有 `/health` 是 `anonymous`，同源代理路由保持 `required`——不这样声明，内核会在 handler 之前就把 `/health`
+  回成 401，探针也就不再是无会话可读的。
 - 本地 API：`x-dsh-remote-go: 1` 头 + `Host` 必须是本机 origin + Origin 同源 + 拒绝 `sec-fetch-site: cross-site`；
   `/events` 只做 Host/Origin 栅栏（EventSource 不能加头）。同源代理使用同一份 `request-trust.js` 栅栏。
   `Host` 检查挡的是 DNS rebinding：攻击页只能用 `Host` 声明自己的域名，而 `Host` 是它无法伪造的字段。

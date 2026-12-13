@@ -71,9 +71,12 @@ const problems = []
 
 // The vendored ssh2 bundle is imported at runtime by `src/ssh.js`, so a missing `vendor/` entry is an install-time
 // crash, not a cosmetic packaging bug; one list checks both the working tree and the tarball's copy of the same layout.
+// The detail documents are runtime assets too: the plugin manager reads the path `meta.detail` names, so a tarball
+// without them renders a failure instead of the plugin page.
+const RUNTIME_DOCS = ['docs/DETAIL.md', 'docs/DETAIL.zh.md']
 const REQUIRED_FILES = `package.json index.js dist/index.js dist/client.js cordis.patch.yml locale/en.json
 locale/zh.json dist/src/index.js dist/src/api.js dist/src/service.js dist/vendor/ssh2.bundle.cjs
-vendor/THIRD_PARTY_NOTICES.md README.md LICENSE`.split(/\s+/)
+vendor/THIRD_PARTY_NOTICES.md README.md LICENSE ${RUNTIME_DOCS.join(' ')}`.split(/\s+/)
 for (const file of REQUIRED_FILES) {
   if (!existsSync(path.join(root, file))) problems.push(`missing file: ${file}`)
 }
@@ -81,7 +84,7 @@ const files = pkg.files ?? []
 // A directory entry (`dist`) covers its files; an explicit file stays exact.
 const ships = (needed) =>
   files.some((entry) => entry === needed || entry.startsWith(`${needed}/`) || needed.startsWith(`${entry}/`))
-for (const needed of ['dist', 'vendor/THIRD_PARTY_NOTICES.md', 'README.md', 'LICENSE']) {
+for (const needed of ['dist', 'vendor/THIRD_PARTY_NOTICES.md', 'README.md', 'LICENSE', ...RUNTIME_DOCS]) {
   if (!ships(needed)) problems.push(`files[] must ship ${needed}`)
 }
 // The loader contract: `exports["."]` host half, `exports["./client"]` browser bundle; drift breaks every install.
@@ -110,7 +113,10 @@ if (tarball) {
   if (missing.length > 0) problems.push(`tarball is missing: ${missing.join(', ')}`)
   const stray = entries.filter(
     (file) =>
-      file.startsWith('test/') || file.startsWith('e2e/') || file.startsWith('_research/') || file.startsWith('docs/'),
+      file.startsWith('test/') ||
+      file.startsWith('e2e/') ||
+      file.startsWith('_research/') ||
+      (file.startsWith('docs/') && !RUNTIME_DOCS.includes(file)),
   )
   if (stray.length > 0) problems.push(`tarball contains development files: ${stray.slice(0, 10).join(', ')}`)
   // The layout is `dist/` plus `index.js`; a root `client.js` or `src/` is a stale in-place build that leaked back in.
