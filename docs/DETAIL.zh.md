@@ -11,7 +11,7 @@
 ## 需要知道的
 
 - 远端仅支持 Linux（glibc ≥ 2.28），约 400 MB 可用空间，首次连接要能访问 npm registry 与 nodejs.org / npmmirror.com。
-- 远端界面只绑 `127.0.0.1`，经 SSH 隧道访问；本地 API 先过 DSH 自己的准入，再要求同源请求。SSH 密码存进 DSH 凭据存储，不写进 `hosts.json`。
-- 三个模型工具 `remote_hosts_list` / `remote_host_report` / `remote_exec` 默认隐藏，先调用 `remote_tools` 解锁，解锁的工具在下一步可用。`remote_exec` 的写模式默认关闭，要在插件配置里打开 `exec.allowWrite`，并在每次调用传 `confirm: true`。
+- 远端界面只绑 `127.0.0.1`，经 SSH 隧道访问；本地 API 与代理由 DSH 的路由级 `auth` 准入（Host/Origin 来源检查 + 浏览器会话）。SSH 密码与 launch token 存进 DSH 凭据存储，不写插件文件。
+- 三个模型工具 `remote_hosts_list` / `remote_host_report` / `remote_exec` 默认隐藏，先调用 `remote_tools` 解锁，解锁的工具在下一步可用。`remote_exec` 已标为 legacy：写模式默认关闭，需同时设置 `exec.allowWrite` 与 `confirm: true`。只是想让本地会话在远端执行工具时，启用 DSH 自带的 execution host bundle 更合适。
 
 完整说明、远端要求与开发文档见仓库的 README 与 docs/。

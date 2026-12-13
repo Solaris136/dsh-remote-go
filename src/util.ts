@@ -11,7 +11,10 @@ export interface SshDestination {
 }
 /** The slice of `console` the host half reports through; tests pass a collector. */
 export interface Logger {
+  info?: (...args: unknown[]) => void
   warn?: (...args: unknown[]) => void
+  error?: (...args: unknown[]) => void
+  debug?: (...args: unknown[]) => void
 }
 export interface Decision<T> {
   promise: Promise<T>

@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { createAdmission } from '../../dist/src/admission.js'
 import { createApi } from '../../dist/src/api.js'
 import { PLUGIN_VERSION } from '../../dist/src/constants.js'
 import { errors } from '../../dist/src/errors.js'
@@ -52,8 +51,6 @@ async function startApi(service, options = {}) {
   let server
   const api = createApi({
     service,
-    getOrigin: () => `http://127.0.0.1:${server.address().port}`,
-    admit: options.admit,
     logger: { warn() {}, error() {} },
     diagnostics: options.diagnostics,
   })
@@ -89,37 +86,6 @@ const post = (base, path, body = {}) =>
     headers: JSON_HEADERS,
     body: typeof body === 'string' ? body : JSON.stringify(body),
   })
-// One GET with caller-chosen headers, `Host` included (fetch refuses to set it); `dropBody` drops the response early.
-function rawGet(base, path, headers, options = {}) {
-  const url = new URL(`${base}${path}`)
-  return new Promise((resolve, reject) => {
-    const request = http.request(
-      { host: url.hostname, port: url.port, path: url.pathname + url.search, method: 'GET', headers },
-      (response) => {
-        if (options.dropBody) {
-          response.destroy()
-          resolve({ status: response.statusCode })
-          return
-        }
-        const chunks = []
-        response.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
-        response.on('end', () => {
-          const text = Buffer.concat(chunks).toString('utf8')
-          let json = null
-          try {
-            json = text === '' ? null : JSON.parse(text)
-          } catch {
-            json = null
-          }
-          resolve({ status: response.statusCode, json, text })
-        })
-      },
-    )
-    request.on('error', reject)
-    request.end()
-  })
-}
-/** Race one promise against a deadline so a broken SSE case cannot hang the suite. */
 function withTimeout(promise, ms, label) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), ms)
@@ -188,16 +154,11 @@ const apiTest = (name, body, setup = {}) =>
     }
   })
 
-apiTest('health is a bare liveness probe; every other endpoint requires the local plugin header', async (api) => {
+apiTest('health is a bare liveness probe', async (api) => {
   const health = await fetch(`${api.base}/health`)
   assert.equal(health.status, 200)
   // `{ ok: true }` only: this route needs no session, so it must carry no state at all.
   assert.deepEqual(await health.json(), { ok: true })
-  const unauth = await fetch(`${api.base}/state`)
-  assert.equal(unauth.status, 403)
-  const body = await unauth.json()
-  assert.equal(body.ok, false)
-  assert.equal(body.error.code, 'invalid-input')
 })
 
 apiTest('GET /state returns the contract shape', async (api, service) => {
@@ -462,134 +423,6 @@ apiTest(
   { service: { localVersion: null } },
 )
 
-apiTest('cross-site origins are refused', async (api) => {
-  const response = await fetch(`${api.base}/state`, { headers: { ...HEADER, origin: 'http://evil.example' } })
-  assert.equal(response.status, 403)
-  const sameOrigin = await fetch(`${api.base}/state`, {
-    headers: { ...HEADER, origin: `http://127.0.0.1:${api.port}` },
-  })
-  assert.equal(sameOrigin.status, 200)
-})
-
-apiTest('a foreign Host is refused even with a same-origin Origin', async (api) => {
-  // DNS rebinding: the socket reaches this server while the browser names the attacker's domain in Host; Origin passes.
-  const origin = `http://127.0.0.1:${api.port}`
-  const state = await rawGet(api.base, '/state', { host: 'attacker.example', origin, ...HEADER })
-  assert.equal(state.status, 403)
-  assert.equal(state.json.ok, false)
-  const events = await rawGet(api.base, '/events', { host: 'attacker.example', origin })
-  assert.equal(events.status, 403)
-  assert.equal(events.json.ok, false)
-})
-
-apiTest('a foreign Host is refused without an Origin, like the proxy fence', async (api) => {
-  // A plain browser read: no Origin, Fetch-Metadata still says same-origin, Host is the attacker's.
-  const rebound = { host: `attacker.example:${api.port}`, 'sec-fetch-site': 'same-origin' }
-  const state = await rawGet(api.base, '/state', { ...rebound, ...HEADER })
-  assert.equal(state.status, 403)
-  const events = await rawGet(api.base, '/events', rebound)
-  assert.equal(events.status, 403)
-  // The local authority itself is still served, so the fence admits real same-origin traffic.
-  const allowed = await rawGet(api.base, '/state', { host: `127.0.0.1:${api.port}`, ...HEADER })
-  assert.equal(allowed.status, 200)
-  assert.equal(allowed.json.ok, true)
-})
-
-test('DSH admission runs before dispatch and covers the SSE route', async () => {
-  const paths = []
-  const { service } = await makeTestService()
-  const api = await startApi(service, {
-    admit: (req) => {
-      paths.push(new URL(req.url ?? '/', 'http://127.0.0.1').pathname)
-      return req.headers['x-test-session'] === 'ok' ? undefined : 401
-    },
-  })
-  try {
-    const state = await call(api.base, '/state')
-    assert.equal(state.status, 401)
-    assert.equal(state.json.ok, false)
-    const events = await call(api.base, '/events')
-    assert.equal(events.status, 401)
-    const allowed = await call(api.base, '/state', { headers: { 'x-test-session': 'ok' } })
-    assert.equal(allowed.status, 200)
-    assert.equal(allowed.json.ok, true)
-    // The liveness probe is the documented exception: no session, still fenced by Host.
-    const health = await call(api.base, '/health')
-    assert.equal(health.status, 200)
-    assert.deepEqual(paths, ['/dsh-remote-go/api/state', '/dsh-remote-go/api/events', '/dsh-remote-go/api/state'])
-  } finally {
-    await api.close()
-    await service.shutdown()
-  }
-})
-
-test('a failing DSH admission rejects the request instead of admitting it', async () => {
-  const logged = []
-  const admit = createAdmission(
-    {
-      get: () => ({
-        requestRejection() {
-          throw new Error('kernel exploded')
-        },
-      }),
-    },
-    { warn: (...args) => logged.push(args.map(String).join(' ')) },
-  )
-  assert.equal(admit({ headers: {} }), 500)
-  const { service } = await makeTestService()
-  const api = await startApi(service, { admit })
-  try {
-    const state = await call(api.base, '/state')
-    assertRefusal(state, 500, 'internal')
-    // A rejected request never reaches its route: the write below must not have happened.
-    const active = await post(api.base, '/active', { id: 'h_never' })
-    assert.equal(active.status, 500)
-    assert.equal(service.snapshot().activeHostId, null)
-    const events = await call(api.base, '/events')
-    assert.equal(events.status, 500)
-    // One warning from the direct call above, one per rejected request; none of them silent.
-    assert.equal(logged.length, 4, logged.join('\n'))
-    for (const line of logged) assert.match(line, /admission failed/)
-  } finally {
-    await api.close()
-    await service.shutdown()
-  }
-})
-
-test('without the Connection service the plugin keeps its own fence, Host check included', async () => {
-  const admit = createAdmission({ get: () => undefined }, { warn() {} })
-  assert.equal(admit({ headers: {} }), undefined)
-  // A context that cannot report services at all degrades the same way, with a warning.
-  assert.equal(createAdmission({}, { warn() {} })({ headers: {} }), undefined)
-  const brokenLookup = createAdmission(
-    {
-      get() {
-        throw new Error('reflection unavailable')
-      },
-    },
-    { warn() {} },
-  )
-  assert.equal(brokenLookup({ headers: {} }), undefined)
-  const { service } = await makeTestService()
-  const api = await startApi(service, { admit })
-  try {
-    // The marker header is the old gate again, but the Host self-check still bites.
-    const allowed = await rawGet(api.base, '/state', { host: `127.0.0.1:${api.port}`, ...HEADER })
-    assert.equal(allowed.status, 200)
-    const rebound = await rawGet(api.base, '/state', {
-      host: 'attacker.example',
-      'sec-fetch-site': 'same-origin',
-      ...HEADER,
-    })
-    assert.equal(rebound.status, 403)
-    const events = await rawGet(api.base, '/events', { host: `attacker.example:${api.port}` })
-    assert.equal(events.status, 403)
-  } finally {
-    await api.close()
-    await service.shutdown()
-  }
-})
-
 apiTest('invalid host payloads answer 400 and unknown paths answer 404', async (api) => {
   const invalid = await post(api.base, '/hosts', { host: { name: 'x' } })
   assertRefusal(invalid, 400, 'invalid-input')
@@ -626,11 +459,6 @@ apiTest('SSE /events also broadcasts download progress frames', async (api, serv
   }
 })
 
-apiTest('SSE still refuses cross-site callers without the header', async (api) => {
-  const response = await fetch(`${api.base}/events`, { headers: { origin: 'http://evil.example' } })
-  assert.equal(response.status, 403)
-})
-
 apiTest(
   'GET /diagnostics/self proves host activation and client-module registration',
   async (api) => {
@@ -654,49 +482,6 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.apiVersion, '2.13')
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
-
-apiTest('the same-origin fence accepts every loopback spelling of this listener', async (api) => {
-  // A user who opened the GUI on `localhost` sends `Origin: http://localhost:<port>` and `Host: localhost:<port>`. The
-  // old comparison rejected every write (403) while a request without an Origin worked: "can read but cannot write".
-  const localhostOrigin = `http://localhost:${api.port}`
-  const localhost = await rawGet(api.base, '/state', {
-    host: `localhost:${api.port}`,
-    origin: localhostOrigin,
-    ...HEADER,
-  })
-  assert.equal(localhost.status, 200)
-  assert.equal(localhost.json.ok, true)
-  const ipv6 = await rawGet(api.base, '/state', {
-    host: `[::1]:${api.port}`,
-    origin: `http://[::1]:${api.port}`,
-    ...HEADER,
-  })
-  assert.equal(ipv6.status, 200)
-  // A different port, a different scheme and a foreign domain are still cross-origin.
-  for (const origin of [
-    `http://127.0.0.1:${api.port + 1}`,
-    `https://127.0.0.1:${api.port}`,
-    `http://localhost.evil.example:${api.port}`,
-  ]) {
-    const refused = await rawGet(api.base, '/state', { host: `127.0.0.1:${api.port}`, origin, ...HEADER })
-    assert.equal(refused.status, 403, `Origin ${origin} must be refused`)
-  }
-  // The SSE route uses the same fence, so the write path can't disagree with read path (only the status matters here).
-  const events = await rawGet(
-    api.base,
-    '/events',
-    { host: `localhost:${api.port}`, origin: localhostOrigin },
-    { dropBody: true },
-  )
-  assert.equal(events.status, 200)
-  const refusedEvents = await rawGet(
-    api.base,
-    '/events',
-    { host: `localhost:${api.port}`, origin: `http://127.0.0.1:${api.port + 1}` },
-    { dropBody: true },
-  )
-  assert.equal(refusedEvents.status, 403)
-})
 
 apiTest(
   'a failed connect never leaks the remote launch token, headers or home path through /state',
@@ -945,7 +730,7 @@ apiTest('a quarantined hosts.json is visible on /state and on every HostView', a
   await createHost(service)
   // A successful write clears the flag (the recovered file is
   // authoritative again), so the flag is set after the list exists.
-  service.store.corrupt.add('hosts.json')
+  service.store.corrupt = true
   const state = await call(api.base, '/state')
   assert.equal(state.status, 200)
   assert.equal(state.json.state.storeCorrupt, true)
@@ -955,7 +740,7 @@ apiTest('a quarantined hosts.json is visible on /state and on every HostView', a
 test('a successful write clears the corruption flag instead of warning forever', async () => {
   const { service } = await makeTestService()
   try {
-    service.store.corrupt.add('hosts.json')
+    service.store.corrupt = true
     assert.equal(service.snapshot().storeCorrupt, true)
     await createHost(service)
     assert.equal(service.store.hostsCorrupt, false)

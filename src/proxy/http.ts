@@ -1,9 +1,7 @@
-/** The HTTP half of the same-origin proxy: admission, the local same-origin fence, view-path resolution, the upstream
- * forward with its 30 s deadline, and the seven plain-text refusals. */
+/** The HTTP half of the same-origin proxy: view-path resolution, the upstream forward with its 30 s deadline, and the
+ * plain-text refusals. Route admission happens in `index.ts`; nothing here re-checks it. */
 import http from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Admission } from '../admission.js'
-import { trustedRequest } from '../request-trust.js'
 import { storeCookies } from './cookies.js'
 import type { CookieJar } from './cookies.js'
 import { remoteOrigin, responseHeaders, upstreamHeaders } from './headers.js'
@@ -23,8 +21,6 @@ export interface ProxyRuntime {
   /** Whether the proxy was already torn down (`dispose`). */
   readonly disposed: () => boolean
   readonly logger: ProxyLogger
-  /** DSH admission: the rejection status for a request, or undefined when it may proceed. */
-  readonly admit: Admission
   /** The local origin, read per request (null before the web server knows it). */
   readonly localOrigin: () => URL | null
   /** The loopback target for one connected host, or null when it is not connected. */
@@ -52,21 +48,15 @@ function plain(res: ServerResponse, status: number, text: string): void {
   }
 }
 
-/** A request's seat admission: the local origin it may use, or a refusal both halves render their own way (`text` is the HTTP body; `admission` is the one refusal the upgrade handshake answers with `status`). */
-export type Seat = { ok: true; origin: URL } | { ok: false; status: number; text: string; admission: boolean }
+/** A request's seat: the local origin it may use, or the one refusal both halves render their own way. */
+export type Seat = { ok: true; origin: URL } | { ok: false; status: number; text: string }
 
-/** The one gate both halves run before anything is proxied: teardown, DSH's own admission (first, because the proxy reaches a connected host's remote session), the local origin and then the same-origin fence. No refusal says whether a seat exists. */
-export function admitSeat(rt: ProxyRuntime, req: IncomingMessage): Seat {
-  if (rt.disposed()) return { ok: false, status: 503, text: 'proxy disposed', admission: false }
-  const rejection = rt.admit(req)
-  if (rejection !== undefined) {
-    return { ok: false, status: rejection, text: 'request rejected by DSH admission', admission: true }
-  }
+/** The one check both halves run before anything is proxied: teardown and a ready local origin. DSH's route `auth`
+ * admitted the request before the handler ran, so a missing cookie or a cross-site page never reaches this point. */
+export function admitSeat(rt: ProxyRuntime): Seat {
+  if (rt.disposed()) return { ok: false, status: 503, text: 'proxy disposed' }
   const origin = rt.localOrigin()
-  if (origin === null) return { ok: false, status: 503, text: 'local origin is not ready', admission: false }
-  if (!trustedRequest(req, origin)) {
-    return { ok: false, status: 403, text: 'cross-site request rejected', admission: false }
-  }
+  if (origin === null) return { ok: false, status: 503, text: 'local origin is not ready' }
   return { ok: true, origin }
 }
 
@@ -75,7 +65,7 @@ export function admitSeat(rt: ProxyRuntime, req: IncomingMessage): Seat {
  * plus the local same-origin fence decide whether the caller may use the seat at all. */
 export function createHttpHandler(rt: ProxyRuntime): (req: IncomingMessage, res: ServerResponse) => void {
   return function handle(req: IncomingMessage, res: ServerResponse): void {
-    const seat = admitSeat(rt, req)
+    const seat = admitSeat(rt)
     if (seat.ok === false) {
       plain(res, seat.status, seat.text)
       return

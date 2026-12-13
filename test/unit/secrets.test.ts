@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSecretStore, passwordRecordKey } from '../../dist/src/secrets.js'
+import { createSecretStore, passwordRecordKey, tokenRecordKey } from '../../dist/src/secrets.js'
 
 const silentLogger = { warn() {} }
 function fakeCredentials() {
@@ -56,6 +56,23 @@ test('the record key is the only DSH-addressable form and only a well-formed pay
     credentials.records.set('dsh-remote-go/ssh-password-h-1', { kind: 'grant', payload })
     assert.equal(await secrets.get('h_1'), null, 'unexpected value for payload ' + JSON.stringify(payload))
   }
+})
+
+test('launch tokens use their own record family and never collide with passwords', async () => {
+  const credentials = fakeCredentials()
+  const secrets = storeOn(credentials)
+  assert.equal(await secrets.setToken('h_1', 'tok'), true)
+  assert.equal(await secrets.getToken('h_1'), 'tok')
+  assert.equal(await secrets.get('h_1'), null, 'a token is not a password')
+  assert.equal(tokenRecordKey('h_1'), 'dsh-remote-go/launch-token-h-1')
+  assert.equal(await secrets.set('h_1', 'pw'), true)
+  assert.equal(await secrets.get('h_1'), 'pw')
+  assert.equal(await secrets.getToken('h_1'), 'tok')
+  const record = credentials.records.get('dsh-remote-go/launch-token-h-1')
+  assert.deepEqual(record.payload, { version: 1, token: 'tok' })
+  assert.equal(await secrets.removeToken('h_1'), true)
+  assert.equal(await secrets.getToken('h_1'), null)
+  assert.equal(await secrets.get('h_1'), 'pw', 'removing the token leaves the password')
 })
 
 test('an absent or reshaped credential service persists nothing and says so once', async () => {

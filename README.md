@@ -4,7 +4,7 @@
 
 **English** — Open a remote DSH from your local DSH over SSH: one host switcher, the remote UI in the whole window, a plugin-managed Node + npx runtime pinned to the local version, and data kept in the remote `~/.dsh`.
 
-[![CI](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml) [![CodeQL](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](#远端要求) [![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.3%20%3C0.4.0-blueviolet.svg)](#远端要求)
+[![CI](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml) [![CodeQL](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](#远端要求) [![DSH](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1%20%3C0.4.0-blueviolet.svg)](#远端要求)
 
 ## 它做什么
 
@@ -16,7 +16,11 @@
 - **远端已有实例时不再自作决定**：远端有一个仍在本插件 profile 上运行的 DSH、但接管探测没能在时限内确认它可用（典型是被 inotify 额度或 CPU 拖慢）时，连接会停下来让你选「接管它（放宽探测时限再试一次）」「杀掉它并重启」「取消」，并可记住这台主机的选择；不会再静默另起一个实例、把旧进程留成没人定位得到的孤儿。
 - **弱网也能自己缓过来**：SSH keepalive 容忍约 60 秒的停顿；探活要连续三次失败才判定远端不可用；自动重连在快速退避预算用尽后继续每约 30 秒试一次、最长 10 分钟，连接窗口会显示「链路仍未恢复，N 秒后继续重试」；远端自重启的重挂若因网络问题失败，也会自动重拨，不用手动点「重连」。
 - **远端文件下载**：远端 Files 面板右键文件「下载」、右键文件夹「下载到本地」，Host 用同一条 SSH/SFTP 连接流式写入本地目录；不打包 ZIP、不限大小或数量，重名自动加 ` (2)`，保存位置限本机用户主目录。
-- **给本地 AI 会话用主机**：注册三个模型工具——只读的 `remote_hosts_list`（清单、连接状态、SSH 用户与端口）、`remote_host_report`（单台主机的十项体检 + 连接日志）、`remote_exec`（在已连接主机上跑一条命令，复用插件已有的 SSH 会话）。三个工具默认全部隐藏，只注入解锁入口 `remote_tools`；调用后按会话解锁并在下一步可用。返回值不含密码、token、指纹原文或私钥路径，`remote_exec` 的写模式默认关闭，需在插件配置里显式打开。
+- **给本地 AI 会话用主机**：注册三个模型工具——只读的 `remote_hosts_list`（清单、连接状态、SSH 用户与端口）、`remote_host_report`（单台主机的十项体检 + 连接日志）、`remote_exec`（在已连接主机上跑一条命令，复用插件已有的 SSH 会话）。三个工具默认全部隐藏，只注入解锁入口 `remote_tools`；调用后按会话解锁并在下一步可用。返回值不含密码、token、指纹原文或私钥路径，`remote_exec` 的写模式默认关闭，需在插件配置里显式打开。`remote_exec` 已标为 **legacy**：只保留现有能力，不再扩展。
+
+### 与 DSH 原生执行主机的关系
+
+DSH 0.3 自带的 **execution host**（`@deepseek-ai/dsh-client-ui-exec-host`，shipped profile 默认关闭）让**本地会话**把 read/write/edit/bash/glob/grep/skill 放到远端机器执行，文件树、终端和 diff 仍留在本机。本插件做的是另一件事：把**远端整套 DSH** 打开在窗口里，远端的插件、会话、凭据与终端都属于远端。只需要“本地 AI 用远端机器”时，启用官方 Host bundle 即可，不必使用本插件的三个模型工具；需要“用远端那套 DSH”时，用本插件。
 
 ## 安装
 
@@ -43,7 +47,7 @@ dsh plugin --profile web add dsh-remote-go
 | 磁盘 | 约 400 MB 可用空间 |
 | 命令 | `curl` 或 `wget`（下载 Node、探活界面） |
 | 运行时 | glibc ≥ 2.28；musl（如 Alpine）会明确失败 |
-| 本机 | DSH `>=0.2.2-rc.3 <0.4.0`（0.2.2-rc.3 起、0.4.0 前）、Node ≥ 24 |
+| 本机 | DSH `>=0.3.0-rc.1 <0.4.0`（0.3.0-rc.1 起、0.4.0 前）、Node ≥ 24 |
 
 - 首次连接把 Node 解压到 `~/.dsh/remote-go/node`，并把 `@deepseek-ai/dsh@<本机版本>` 装进远端 npx 缓存，之后走缓存；本机版本必须已发布到 npm。
 - 远端 `~/.dsh` 就是该用户自己的 DSH 主目录，插件不复制、不隔离；插件自己的文件固定在 `~/.dsh/remote-go/`（日志、run registry、托管 Node、下载暂存）。`profile` 默认 `web`，可在设置里改。
@@ -51,8 +55,8 @@ dsh plugin --profile web add dsh-remote-go
 ## 安全
 
 - 远端界面只绑 `127.0.0.1`，经 SSH 隧道访问；本地不监听公网。浏览器端的同源代理只服务已连接主机的回环隧道、只接受同源请求，远端 cookie 存在 Host 的 per-host jar 里，不交给浏览器。
-- SSH 密码默认保存到 DSH 凭据存储（不写 `hosts.json`，不进客户端存储），之后包括 DSH 重启后的连接都会自动复用；取消「记住密码」则只用于本次连接并清除已有记录，删除主机或改用密钥认证时也会清除。密码框本身仍按需弹出：已保存的密码由 Host 尝试，只有认证失败才会再问。主机指纹首次确认，变化会强提示。
-- 本地 HTTP API 的每条请求先过 DSH 自己的准入（Host/Origin + 浏览器会话），再要求同源与自定义请求头，跨站与 DNS rebinding 请求都会被拒绝。
+- SSH 密码与 launch token 默认保存到 DSH 凭据存储（不写插件文件，不进客户端存储），之后包括 DSH 重启后的连接都会自动复用；取消「记住密码」则只用于本次连接并清除已有记录，删除主机或改用密钥认证时也会清除。密码框本身仍按需弹出：已保存的密码由 Host 尝试，只有认证失败才会再问。主机指纹首次确认，变化会强提示。
+- 本地 HTTP API 与同源代理只挂在本机 DSH Web 服务上，由 DSH 的**路由级鉴权**先做 Host/Origin 来源检查与浏览器会话认证；`/health` 是唯一的匿名路由，仍过来源检查。
 - 诊断导出默认脱敏（token、密码、私钥、家目录）。
 
 ## 已知限制
@@ -60,7 +64,7 @@ dsh plugin --profile web add dsh-remote-go
 - 远端仅支持 Linux；Node 与 npm 包都要在线下载，没有离线包，也没有系统 Node 兜底。
 - 远端界面只能整窗接管，同一时间只显示一台远端；页面经 `file://` 加载且没有桌面桥时无法呈现。
 - 不修改远端 DSH 的配置、插件、凭据与会话，也不迁移旧状态目录；远端已有手工启动的 DSH 时，连接会暂停并让你选择停止它、保留它另起一个，或取消。
-- 主机管理（增删改、连接、断开）仍只在界面里；模型能碰到远端的唯一入口是 `remote_exec`，它的写模式默认关闭，要在插件配置里显式打开 `exec.allowWrite` 并在每次调用传 `confirm: true`。
+- 主机管理（增删改、连接、断开）仍只在界面里；`remote_exec` 是 legacy 的唯一命令入口，写模式默认关闭，要在插件配置里显式打开 `exec.allowWrite` 并在每次调用传 `confirm: true`。
 - 浏览器端依赖远端页面使用相对路径；第三方插件硬编码根路径资源时，可能只在桌面端完整可用。
 - 刷新本地页面后需要重新点主机条接管（远端任务不受影响）；改 Host 代码要重启本地 DSH，Client 半端随页面刷新加载。
 

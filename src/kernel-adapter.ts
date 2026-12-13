@@ -64,7 +64,6 @@ export interface KernelProbeReport {
   clientModuleRelease: KernelProbeLine
   clientModuleRow: KernelProbeLine
   clientPath: KernelProbeLine
-  requestRejection: KernelProbeLine
   credentialService: KernelProbeLine
   credentialKeyGrammar: KernelProbeLine
 }
@@ -75,16 +74,12 @@ export interface KernelAdapter {
   clientModuleRelease(): ProbeResult<ClientModuleRelease>
   clientModuleRow(id: string): ProbeResult<ClientModuleRow>
   clientPath(id: string): ProbeResult<string>
-  /** Whether the kernel's admission is callable at all; no request is judged (diagnostics only). */
-  admissionCapability(): ProbeResult<true>
-  /** Judge one request through the kernel's admission (`undefined` means "not rejected"). */
-  requestRejection(req: unknown): ProbeResult<number | undefined>
   credentialService(): ProbeResult<CredentialRecordApi>
   credentialKeyGrammar(): ProbeResult<CredentialKeyGrammar>
   probeReport(): KernelProbeReport
 }
 /** The contract version of the probe table; additive changes bump it. */
-export const KERNEL_PROBE_VERSION = '2.12'
+export const KERNEL_PROBE_VERSION = '3.0'
 /** The `dsh-credentials` segment grammar (`KEY_SEGMENT_PATTERN` in that package). */
 const KEY_SEGMENT = /^[a-z][a-z0-9-]*$/
 /** The replicated grammar as its diagnostics line; kept beside the regex so the two cannot drift. */
@@ -208,15 +203,6 @@ export function createKernelAdapter(ctx: unknown): KernelAdapter {
     if (!isPlainObject(raw)) return changed(`clientModules.graph() returned ${describeType(raw)}`)
     return ok(raw, 'read clientModules.graph()')
   }
-  /** Resolve the admission member without judging a request (shared by the gate and diagnostics). */
-  function resolveAdmission(): ProbeResult<KernelCallable> {
-    const looked = lookupService(ctx, 'connection')
-    if (looked.state !== 'ok' || looked.value === null) return propagate(looked)
-    if (!isPlainObject(looked.value)) return changed(`connection is ${describeType(looked.value)}`)
-    const member = callableOf(looked.value, 'requestRejection', 'connection')
-    if (member.state !== 'ok' || member.value === null) return propagate(member)
-    return ok(member.value, 'connection admission is callable')
-  }
   const adapter: KernelAdapter = {
     fiberEntry(): ProbeResult<FiberEntry> {
       if (!isPlainObject(ctx)) return absent('the plugin context is not an object')
@@ -322,25 +308,6 @@ export function createKernelAdapter(ctx: unknown): KernelAdapter {
       // The path itself is never echoed: it carries the machine's plugin directory.
       return ok(raw, 'resolved')
     },
-    admissionCapability(): ProbeResult<true> {
-      const resolved = resolveAdmission()
-      if (resolved.state !== 'ok') return propagate(resolved)
-      return ok(true, 'connection admission is callable')
-    },
-    requestRejection(req: unknown): ProbeResult<number | undefined> {
-      const resolved = resolveAdmission()
-      if (resolved.state !== 'ok' || resolved.value === null) return propagate(resolved)
-      let verdict: unknown
-      try {
-        verdict = resolved.value(req)
-      } catch (error) {
-        // A judgement that throws cannot decide: the gate turns this into 500, never "admitted".
-        return changed(`connection.requestRejection threw: ${messageOf(error)}`, 'call-failed')
-      }
-      if (verdict === undefined || verdict === null) return ok(undefined, 'admitted')
-      if (typeof verdict === 'number' && Number.isFinite(verdict)) return ok(verdict, `rejected with ${verdict}`)
-      return changed(`connection.requestRejection returned ${describeType(verdict)}`)
-    },
     credentialService(): ProbeResult<CredentialRecordApi> {
       const looked = lookupService(ctx, 'credentials')
       if (looked.state !== 'ok' || looked.value === null) return propagate(looked)
@@ -412,7 +379,6 @@ export function createKernelAdapter(ctx: unknown): KernelAdapter {
         clientModuleRelease: line(() => adapter.clientModuleRelease()),
         clientModuleRow: line(() => adapter.clientModuleRow(PLUGIN_ID)),
         clientPath: line(() => adapter.clientPath(PLUGIN_ID)),
-        requestRejection: line(() => adapter.admissionCapability()),
         credentialService: line(() => adapter.credentialService()),
         credentialKeyGrammar: line(() => adapter.credentialKeyGrammar()),
       }

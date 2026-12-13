@@ -2,7 +2,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { rm, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { HostStore } from '../../dist/src/store.js'
+import { HostStore, createMemoryMedium } from '../../dist/src/store.js'
 import { RemoteGoService } from '../../dist/src/service.js'
 import { FakeSshPort } from './fake-ssh-port.ts'
 // The service-level suites import the double as `FakeSsh`; it lives in `fake-ssh-port.js` so the port suite shares it.
@@ -11,6 +11,8 @@ export { FakeSshPort as FakeSsh }
  * so one exit hook covers every suite: without it each unit-test run leaked a `dsh-remote-go-test-*` directory
  * (and its hosts.json) into the OS temp directory. */
 const tempDirs = new Set()
+/** One in-memory state document per test directory: a restarted service over the same dir sees the same hosts. */
+const tempMediums = new Map()
 process.once('exit', () => {
   for (const dir of tempDirs) {
     try {
@@ -18,11 +20,13 @@ process.once('exit', () => {
     } catch {}
   }
   tempDirs.clear()
+  tempMediums.clear()
 })
 /** Remove one service directory eagerly; also exported for tests that assert cleanup. */
 export async function cleanupTestService(result) {
   if (!result?.dir || !tempDirs.has(result.dir)) return
   tempDirs.delete(result.dir)
+  tempMediums.delete(result.dir)
   await rm(result.dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
 }
 export function makeFacts(overrides = {}) {
@@ -73,7 +77,9 @@ export function managedNodeFixture(version = '24.9.0') {
 export async function makeTestService(overrides = {}) {
   const dir = overrides.dir ?? (await mkdtemp(path.join(tmpdir(), 'dsh-remote-go-test-')))
   tempDirs.add(dir)
-  const store = new HostStore({ dir, logger: { warn() {}, info() {}, debug() {}, error() {} } })
+  const medium = tempMediums.get(dir) ?? createMemoryMedium()
+  tempMediums.set(dir, medium)
+  const store = new HostStore({ medium, logger: { warn() {}, info() {}, debug() {}, error() {} } })
   const events = []
   const facts = overrides.facts ?? makeFacts()
   const sshFactory =

@@ -1,8 +1,6 @@
-/** Durable local state under `$DSH_HOME/remote-go/`: hosts.json, settings.json and secrets.json; writes are atomic, a corrupt file is kept aside before the next write replaces it. */
-import { promises as fs } from 'node:fs'
+/** Durable local state: hosts and settings, sanitized here. Durability belongs to a `StateMedium` — the DSH storage
+ * domain in production, an in-memory document in tests — so this module never touches a file. */
 import path from 'node:path'
-import { readJsonFile, withProcessLock, writeJsonAtomic } from './atomic-json.js'
-import type { JsonFileSystem } from './atomic-json.js'
 import type { Logger } from './util.js'
 import { deepMerge, isPlainObject, nowIso, randomId } from './util.js'
 import { defaultSettings, sanitizeHostEntry, sanitizeSettings } from './settings.js'
@@ -14,111 +12,67 @@ export interface StoreData {
   settings: Settings
 }
 
-/** Constructor input: the state directory plus the injectable fs / logger. */
-export interface HostStoreOptions {
-  dir: string
-  logger?: Logger
-  fsImpl?: JsonFileSystem
+/** One persisted document. Values are unknown on purpose: the medium stores data, `settings.ts` owns the shape. */
+export interface StateDocument {
+  hosts: unknown[]
+  settings: unknown
 }
 
-/** A JSON array or no entries: a state file that is not an array contributes nothing. */
+/** Where a document lives. A medium reports `corrupt` when a stored document existed but could not be read. */
+export interface StateMedium {
+  read(): Promise<{ document: StateDocument | null; corrupt?: boolean }>
+  write(document: StateDocument): Promise<void>
+  /** Release the medium (a storage-domain handle) when the plugin unloads. */
+  dispose?(): void
+}
+
+export interface HostStoreOptions {
+  medium: StateMedium
+  logger?: Logger
+}
+
 function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : []
 }
 
-// A JSON object or nothing. Deliberately looser than `isPlainObject`: an array *is* an object to
-// `typeof` and the secrets file was always adopted as-is then, so the type must not tighten it.
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null
-}
-
 export class HostStore {
-  declare dir: string
+  declare medium: StateMedium
   declare logger: Logger
-  declare fs: JsonFileSystem
-  declare hostsFile: string
-  declare settingsFile: string
-  declare secretsFile: string
   data: StoreData = { hosts: [], settings: defaultSettings() }
-  secrets: Record<string, unknown> = {}
-  /** Basenames of state files that were unreadable and moved aside on this load. */
-  corrupt = new Set<string>()
+  /** Whether the medium reported an unreadable stored document; the host list falls back to empty. */
+  corrupt = false
   loaded = false
 
   constructor(options: HostStoreOptions) {
-    this.dir = options.dir
+    this.medium = options.medium
     this.logger = options.logger ?? console
-    this.fs = options.fsImpl ?? fs
-    this.hostsFile = path.join(this.dir, 'hosts.json')
-    this.settingsFile = path.join(this.dir, 'settings.json')
-    this.secretsFile = path.join(this.dir, 'secrets.json')
   }
 
-  /** Whether `hosts.json` had to be quarantined, i.e. the host list is the empty fallback. */
+  /** Whether the stored host list had to be quarantined, i.e. the host list is the empty fallback. */
   get hostsCorrupt(): boolean {
-    return this.corrupt.has('hosts.json')
+    return this.corrupt
   }
 
   async load(): Promise<StoreData> {
     if (this.loaded) return this.data
     try {
-      await this.fs.mkdir(this.dir, { recursive: true, mode: 0o700 })
+      const stored = await this.medium.read()
+      this.corrupt = stored.corrupt === true
+      const hosts = asArray(stored.document?.hosts)
+      this.data.hosts = hosts.filter((item): item is HostEntry => item !== null && typeof item === 'object')
+      this.data.settings = sanitizeSettings(stored.document?.settings)
     } catch (error) {
-      this.logger.warn?.('[dsh-remote-go] cannot create state directory:', error)
+      // A storage failure must not take the whole plugin down: serve the defaults and keep the medium for a later write.
+      this.corrupt = true
+      this.logger.warn?.('[dsh-remote-go] could not read the stored state:', error)
     }
-    const hosts = asArray(await this.#readJson(this.hostsFile, []))
-    this.data.hosts = hosts.filter((item): item is HostEntry => item !== null && typeof item === 'object')
-    this.data.settings = sanitizeSettings(await this.#readJson(this.settingsFile, null))
-    this.secrets = asRecord(await this.#readJson(this.secretsFile, null)) ?? {}
     this.loaded = true
     return this.data
   }
 
-  async #readJson(file: string, fallback: unknown): Promise<unknown> {
-    const result = await readJsonFile(file, { fs: this.fs, logger: this.logger })
-    if (result.status === 'ok') return result.value
-    // Only bytes that are not JSON are quarantined: a transient read error (EACCES) falls back for this run and is left
-    // in place, since renaming would turn a permission problem into an emptied host list. A corrupt file used to fall
-    // back silently and be replaced for good — losing hosts and the pinned fingerprints that detect a key change.
-    if (result.status === 'corrupt') await this.#quarantine(file)
-    return fallback
-  }
-
-  /** Rename one unreadable state file to `<name>.corrupt-<iso>` so it survives the recovery write; a failure here is logged and swallowed, because it must not block that recovery. */
-  async #quarantine(file: string): Promise<void> {
-    const name = path.basename(file)
-    // The flag means "this file was unreadable", whether or not a copy could be made.
-    this.corrupt.add(name)
-    // Colons and dots are invalid (Windows) or noisy in a file name, so the ISO stamp is flattened.
-    const target = `${file}.corrupt-${nowIso().replace(/[:.]/g, '-')}`
-    try {
-      await this.fs.rename(file, target)
-      this.logger.warn?.(`[dsh-remote-go] ${name} was unreadable; kept a copy as ${path.basename(target)}`)
-    } catch (error) {
-      this.logger.warn?.(`[dsh-remote-go] cannot keep a copy of the unreadable ${name}:`, error)
-    }
-  }
-
-  async #writeJson(file: string, value: unknown, mode = 0o600): Promise<void> {
-    await withProcessLock(`${file}.lock`, { fs: this.fs, logger: this.logger }, () =>
-      writeJsonAtomic(file, value, {
-        dir: this.dir,
-        fs: this.fs,
-        logger: this.logger,
-        fileMode: mode,
-      }),
-    )
-    // The recovered file is the authority again: the next successful write clears the flag, so a
-    // user who rebuilds the list is not warned forever about a file that is now valid.
-    this.corrupt.delete(path.basename(file))
-  }
-
-  async #persistHosts(): Promise<void> {
-    await this.#writeJson(this.hostsFile, this.data.hosts)
-  }
-
-  async #persistSecrets(): Promise<void> {
-    await this.#writeJson(this.secretsFile, this.secrets)
+  async #persist(): Promise<void> {
+    await this.medium.write({ hosts: this.data.hosts, settings: this.data.settings })
+    this.corrupt = false
   }
 
   listHosts(): HostEntry[] {
@@ -132,9 +86,8 @@ export class HostStore {
 
   async upsertHost(rawEntry: unknown, options: { settings?: Settings } = {}): Promise<HostEntry | null> {
     await this.load()
-    // A caller may name an id only if this store already issued it: the id keys the secrets file, the proxy's per-host
-    // routes and the client's host links, so a client-chosen id (malformed, too long, duplicate) is not adopted. A new
-    // host gets a fresh `h_…` from the returned HostView.
+    // A caller may name an id only if this store already issued it: the id keys the credential records, the proxy's
+    // per-host routes and the client's host links, so a client-chosen id (malformed, too long, duplicate) is not adopted.
     const rawId = isPlainObject(rawEntry) && typeof rawEntry.id === 'string' ? rawEntry.id : ''
     const existing = rawId === '' ? null : this.getHost(rawId)
     const entry = sanitizeHostEntry(rawEntry, { settings: options.settings ?? this.data.settings, existing })
@@ -142,7 +95,7 @@ export class HostStore {
     const index = this.data.hosts.findIndex((item) => item.id === entry.id)
     if (index >= 0) this.data.hosts[index] = { ...this.data.hosts[index], ...entry }
     else this.data.hosts.push(entry)
-    await this.#persistHosts()
+    await this.#persist()
     return this.getHost(entry.id)
   }
 
@@ -150,11 +103,7 @@ export class HostStore {
     await this.load()
     const before = this.data.hosts.length
     this.data.hosts = this.data.hosts.filter((item) => item.id !== id)
-    if (this.data.hosts.length !== before) await this.#persistHosts()
-    if (this.secrets[id]) {
-      delete this.secrets[id]
-      await this.#persistSecrets()
-    }
+    if (this.data.hosts.length !== before) await this.#persist()
     return before !== this.data.hosts.length
   }
 
@@ -163,7 +112,7 @@ export class HostStore {
     const host = this.data.hosts.find((item) => item.id === id)
     if (!host) return null
     Object.assign(host, patch, { updatedAt: nowIso() })
-    await this.#persistHosts()
+    await this.#persist()
     return { ...host }
   }
 
@@ -174,25 +123,24 @@ export class HostStore {
   async saveSettings(raw: unknown): Promise<Settings> {
     await this.load()
     const patch = isPlainObject(raw) ? raw : {}
-    // Merge the patch onto the *current* settings. Spreading it over the defaults reset every field
-    // the patch did not name — a patch of `autoReconnect.maxAttempts` also rewound `baseDelayMs`
-    // from a configured 5000 back to 800 — which silently undid sibling settings.
+    // Merge the patch onto the *current* settings. Spreading it over the defaults reset every field the patch did not
+    // name — a patch of `autoReconnect.maxAttempts` also rewound `baseDelayMs` from a configured 5000 back to 800.
     this.data.settings = sanitizeSettings(deepMerge(this.data.settings, patch))
-    await this.#writeJson(this.settingsFile, this.data.settings)
-    if (!this.data.settings.saveTokens) {
-      this.secrets = {}
-      await this.#persistSecrets()
-    }
+    await this.#persist()
     return this.data.settings
   }
+}
 
-  async saveToken(hostId: string, token: string): Promise<void> {
-    // Without this the first token save on a fresh process wrote `{}` over a secrets file that still
-    // held other hosts' tokens.
-    await this.load()
-    if (!this.data.settings.saveTokens) return
-    this.secrets[hostId] = token
-    await this.#persistSecrets()
+/** An in-memory medium: the test double and the last-resort fallback when a composition has no storage domain. */
+export function createMemoryMedium(initial: StateDocument | null = null): StateMedium {
+  let document = initial === null ? null : structuredClone(initial)
+  return {
+    async read() {
+      return { document: document === null ? null : structuredClone(document) }
+    },
+    async write(next) {
+      document = structuredClone(next)
+    },
   }
 }
 

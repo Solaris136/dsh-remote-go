@@ -3,7 +3,6 @@
 import { API_HEALTH_PATH, API_PREFIX, PLUGIN_ID, REMOTE_VIEW_PREFIX } from './constants.js'
 import { statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { createAdmission } from './admission.js'
 import { createApi } from './api.js'
 import { KERNEL_PROBE_VERSION, createKernelAdapter } from './kernel-adapter.js'
 import type { KernelAdapter, KernelProbeReport } from './kernel-adapter.js'
@@ -11,6 +10,7 @@ import { detectLocalEnginesNode, detectLocalVersion } from './local-version.js'
 import { createRemoteProxy, type UpgradeRegistration } from './proxy/index.js'
 import { RemoteGoService } from './service.js'
 import { createSecretStore } from './secrets.js'
+import { createStateMedium } from './state-medium.js'
 import { HostStore, resolveDshHome, resolveStateDir } from './store.js'
 import { registerHostTools, type ToolContext } from './tools.js'
 import { messageOf } from './util.js'
@@ -68,7 +68,7 @@ type SelfReport = {
 }
 export const name = PLUGIN_ID
 export const inject = ['webServer']
-export const optional = ['connection', 'credentials']
+export const optional = ['credentials']
 
 export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoService {
   const logger = createLogger()
@@ -77,7 +77,8 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
   const kernel = createKernelAdapter(ctx)
   const home = config.home ? String(config.home) : resolveDshHome(process.env)
   const stateDir = resolveStateDir(home)
-  const store = new HostStore({ dir: stateDir, logger })
+  const medium = createStateMedium({ get: (name) => ctx.get(name), stateDir, logger })
+  const store = new HostStore({ medium, logger })
   const secrets = createSecretStore({ ctx, logger })
   const service = new RemoteGoService({
     store,
@@ -94,13 +95,8 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
       return null
     }
   }
-  // DSH's own admission for every route this plugin serves; `connection` is optional, so the gate
-  // hands the request to the plugin's own fence when the service is absent (see admission.ts).
-  const admit = createAdmission(ctx, logger)
   const api = createApi({
     service,
-    getOrigin,
-    admit,
     logger,
     diagnostics: () =>
       describeSelf(kernel, {
@@ -116,17 +112,14 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
   const proxy = createRemoteProxy({
     webServer: ctx.webServer,
     getOrigin,
-    admit,
     resolveHost: (id: string) => service.webViewTarget(id),
     onUpstreamError: (id: string) => service.noteUpstreamFailure(id),
     logger,
   })
   ctx.effect(() => {
-    // DSH 0.3.0 authenticates every registered route and answers 401 before the handler runs, so a route has to say
-    // which requests the kernel may let through. The plugin keeps its own admission inside both handlers either way;
-    // this only decides what happens before it. The health probe carries no state and is the one route a local client
-    // may read without a browser session — its handler still applies the Host fence. Everything else keeps `required`,
-    // which on an older kernel is simply an unknown field the loader ignores.
+    // DSH authenticates every registered route and answers 401 before the handler runs, so a route declares which
+    // requests may reach it. The health probe carries no state and is the one route a local client may read without a
+    // browser session; everything else keeps the default `required`.
     const apiAuth = (request: { url: URL }): WebAuthPolicy =>
       request.url.pathname === API_HEALTH_PATH ? 'anonymous' : 'required'
     const disposeRoute = ctx.webServer.register({
@@ -181,7 +174,8 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
       }
       proxy.dispose()
       api.dispose()
-      void service.shutdown()
+      // Close the storage handle only after shutdown has finished its last writes.
+      void service.shutdown().finally(() => medium.dispose?.())
       disposeRoute()
       disposeView()
       logger.info('unloaded')

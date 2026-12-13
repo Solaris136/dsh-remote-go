@@ -201,7 +201,7 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
     phase('verifying', 'verifying')
     await verifyRemoteUi(ctx, runtime, webInfo.port, webInfo.token, tunnel.localPort)
     if (!isLinkWorkCurrent(runtime, token)) return
-    if (ctx.settings().saveTokens) await ctx.store.saveToken(runtime.id, webInfo.token)
+    if (ctx.settings().saveTokens) await ctx.secrets?.setToken?.(runtime.id, webInfo.token)
     if (!isLinkWorkCurrent(runtime, token)) return
     recordRestart(runtime, {
       kind: 'local-restart',

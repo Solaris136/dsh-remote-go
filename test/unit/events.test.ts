@@ -14,8 +14,6 @@ async function startApi(service, options = {}) {
   let server
   const api = createApi({
     service,
-    getOrigin: () => `http://127.0.0.1:${server.address().port}`,
-    admit: options.admit,
     logger: { warn() {}, error() {} },
   })
   server = http.createServer(api.handler)
@@ -117,27 +115,17 @@ async function connectingHost(service, lines = 0) {
   return { host, runtime }
 }
 
-test('E1: the log channel passes the same admission and Origin fence as the state channel', async () => {
+test('E1: the log channel is served beside the state channel', async () => {
   const { service } = await makeTestService()
-  const unauth = await startApi(service, { admit: () => 401 })
-  const fenced = await startApi(service)
+  const api = await startApi(service)
   try {
-    for (const path of ['/events', '/events/logs']) {
-      // DSH's own admission refuses before the route runs — both paths alike.
-      const refused = await fetch(`${unauth.base}${path}`)
-      assert.equal(refused.status, 401, `${path} must answer the kernel's rejection`)
-      // A cross-site origin is refused by this plugin's fence on both channels.
-      const response = await fetch(`${fenced.base}${path}`, { headers: { origin: 'http://evil.example' } })
-      assert.equal(response.status, 403, `${path} must refuse a cross-site caller`)
-    }
-    // EventSource cannot set the marker header: the log channel must not require it.
-    const stream = await openLogs(fenced.base)
+    // DSH's route auth admitted the caller; EventSource cannot set the marker header, and the handler must not require one.
+    const stream = await openLogs(api.base)
     assert.equal(stream.response.statusCode, 200)
     assert.match(stream.response.headers['content-type'], /text\/event-stream/)
     stream.close()
   } finally {
-    await unauth.close()
-    await fenced.close()
+    await api.close()
     await service.shutdown()
   }
 })

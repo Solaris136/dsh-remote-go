@@ -158,7 +158,7 @@ async function runReattach(ctx: ConnectCtx, runtime: HostRuntime, info: Reattach
     phase('verifying', 'verifying')
     await verifyRemoteUi(ctx, runtime, resolved.port, resolved.token, tunnel.localPort)
     if (!isLinkWorkCurrent(runtime, token)) return
-    if (ctx.settings().saveTokens) await ctx.store.saveToken(runtime.id, resolved.token)
+    if (ctx.settings().saveTokens) await ctx.secrets?.setToken?.(runtime.id, resolved.token)
     if (!isLinkWorkCurrent(runtime, token)) return
     // The re-attached instance is now the one this connection is bound to: it stays out of
     // `launched` (a restart must not kill it), but the explicit stop may end exactly it.
