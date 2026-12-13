@@ -20,6 +20,10 @@
   工具声明，也不进分发。0.2.2-rc.3～0.2.3-alpha.1 仍走每步评估的 `when`；`include` 被拒绝时失败关闭，只留入口。
 - **解锁状态按会话 id 也认**：除 `WeakSet` 外另记一个有界 Session id 集合（上限 4096，淘汰最旧），内核用另一个
   对象代表同一会话时仍然命中。
+- **`/health` 在 0.3 上不再被内核挡成 401**：DSH 0.3.0 给每条注册路由加了默认 `required` 的**路由级**鉴权
+  （`webServer.register` 的 `auth`），插件原先没声明，handler 根本跑不到，存活探针直接回 401——CI 的 `newest` 腿
+  第一次跑就抓到了。现在 API 前缀按路径声明：只有 `/health` 是 `anonymous`（handler 仍过 Host/Origin 栅栏），
+  同源代理路由显式 `required`。0.2 内核忽略该字段，行为不变。
 
 ### 变更
 

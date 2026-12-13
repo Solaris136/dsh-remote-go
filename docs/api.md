@@ -5,6 +5,9 @@
 > 成功 `{ "ok": true, ... }`；失败 `{ "ok": false, "error": ErrorView }`。除 `/health`、`/events` 与 `/events/logs` 外，所有请求必须带 `x-dsh-remote-go: 1`。
 > **准入**：每条请求（`/health` 除外）在进入路由前先过本机 DSH 自己的准入——`Host`/`Origin` 栅栏 + 浏览器会话认证
 > （`ctx.connection.requestRejection`），与 DSH 自带路由同一套检查；`/health` 不要求会话，但仍过 Host/Origin 栅栏。
+> DSH 0.3 起内核还在**路由层**先判一次（`webServer.register` 的 `auth`，默认 `required`）：API 前缀声明
+> `auth: (request) => request.url.pathname === '/dsh-remote-go/api/health' ? 'anonymous' : 'required'`，同源代理路由
+> 保持 `required`。所以在 0.3 上未认证请求由内核先回 401，0.2 内核忽略该字段、仍走上面那条准入。
 > 内核没有该服务时（旧内核）退回本插件自己的标识头 + 同源栅栏。
 > HTTP 状态：成功 200；DSH 准入拒绝 401（会话未认证/失效）或 403（Host/Origin 不通过）；缺头或跨站 403；未知路径 404；`invalid-input` 400；请求体超过 1 MiB 413；`internal` 500；其余业务错误 409。
 > 401/403 由准入层直接返回、**没有** `{ok:false,error}` 信封；Client 按状态码把它们显示为「会话已失效，请刷新」
@@ -390,6 +393,7 @@ launch URL）、`detail`、`nextSteps` 里的 token / 密码 / 私钥 / `Authori
 
 ### `GET /health`（无需浏览器会话，仍过 Host/Origin 栅栏）
 存活探针，不返回任何状态数据，因此不要求 DSH 浏览器会话；`Host` 仍必须是本机 origin，`Origin`（若有）必须同源。
+路由层声明为 `auth: 'anonymous'`（0.3 内核的唯一放行口），其余路由与同源代理都是 `required`。
 响应只有 `{ "ok": true }`：这条路由不需要会话，也就不下发版本、时间或任何可被无会话调用方读到的字段。
 
 ### `GET /state`

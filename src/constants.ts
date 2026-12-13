@@ -3,6 +3,8 @@ export const DEFAULT_REMOTE_PROFILE = 'web'
 export const REMOTE_DSH_DIR = '.dsh'
 export const REMOTE_STATE_DIR = 'remote-go'
 export const API_PREFIX = '/dsh-remote-go/api'
+/** The one stateless probe: the only route a local client may read without a browser session. */
+export const API_HEALTH_PATH = `${API_PREFIX}/health`
 export const REMOTE_VIEW_PREFIX = '/dsh-remote-go/remote/'
 export const API_HEADER = 'x-dsh-remote-go'
 export const PLUGIN_ID = 'dsh-remote-go'

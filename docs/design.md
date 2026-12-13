@@ -375,6 +375,9 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
 - 远端界面只绑 `127.0.0.1`，经 SSH 隧道访问；本地 HTTP API 与同源代理只挂在本机 DSH Web 服务上。
 - 准入与 DSH 自带路由一致：每条请求先进 `ctx.connection.requestRejection`（Host/Origin 栅栏 + 浏览器会话），
   内核没有该服务时退回插件自己的栅栏（旧内核仍可用）。`/health` 不要求会话，但仍过 Host/Origin 栅栏。
+  DSH 0.3 起还有一层更早的**路由级**鉴权（`webServer.register` 的 `auth`，默认 `required`）：API 前缀按路径判定，
+  只有 `/health` 是 `anonymous`，同源代理路由保持 `required`——不这样声明，内核会在 handler 之前就把 `/health`
+  回成 401，探针也就不再是无会话可读的。
 - 本地 API：`x-dsh-remote-go: 1` 头 + `Host` 必须是本机 origin + Origin 同源 + 拒绝 `sec-fetch-site: cross-site`；
   `/events` 只做 Host/Origin 栅栏（EventSource 不能加头）。同源代理使用同一份 `request-trust.js` 栅栏。
   `Host` 检查挡的是 DNS rebinding：攻击页只能用 `Host` 声明自己的域名，而 `Host` 是它无法伪造的字段。

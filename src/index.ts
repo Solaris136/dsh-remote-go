@@ -1,6 +1,6 @@
 /** dsh-remote-go — Host half: registers the local HTTP API and the browser half's same-origin remote proxy, and owns
  * the SSH / bootstrap / tunnel lifecycle; it never copies remote data. */
-import { API_PREFIX, PLUGIN_ID, REMOTE_VIEW_PREFIX } from './constants.js'
+import { API_HEALTH_PATH, API_PREFIX, PLUGIN_ID, REMOTE_VIEW_PREFIX } from './constants.js'
 import { statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createAdmission } from './admission.js'
@@ -14,10 +14,15 @@ import { createSecretStore } from './secrets.js'
 import { HostStore, resolveDshHome, resolveStateDir } from './store.js'
 import { registerHostTools, type ToolContext } from './tools.js'
 import { messageOf } from './util.js'
+/** DSH's per-route authentication verdict (0.3.0+). `required` is the kernel's default; `anonymous` lets the request
+ * reach the handler with no peer, which is what the stateless health probe needs. */
+type WebAuthPolicy = 'anonymous' | 'required' | 'deny'
+type WebAuthRule = WebAuthPolicy | ((request: { url: URL }) => WebAuthPolicy)
 interface WebRegistration {
   kind: 'prefix'
   path: string
   handler: (req: IncomingMessage, res: ServerResponse) => void
+  auth?: WebAuthRule
 }
 interface WebServerService {
   getOrigin?: () => string | null
@@ -117,9 +122,17 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
     logger,
   })
   ctx.effect(() => {
+    // DSH 0.3.0 authenticates every registered route and answers 401 before the handler runs, so a route has to say
+    // which requests the kernel may let through. The plugin keeps its own admission inside both handlers either way;
+    // this only decides what happens before it. The health probe carries no state and is the one route a local client
+    // may read without a browser session — its handler still applies the Host fence. Everything else keeps `required`,
+    // which on an older kernel is simply an unknown field the loader ignores.
+    const apiAuth = (request: { url: URL }): WebAuthPolicy =>
+      request.url.pathname === API_HEALTH_PATH ? 'anonymous' : 'required'
     const disposeRoute = ctx.webServer.register({
       kind: 'prefix',
       path: API_PREFIX,
+      auth: apiAuth,
       handler: (req: IncomingMessage, res: ServerResponse) => {
         void api.handler(req, res)
       },
@@ -127,6 +140,7 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
     const disposeView = ctx.webServer.register({
       kind: 'prefix',
       path: proxy.routePath,
+      auth: 'required',
       handler: (req: IncomingMessage, res: ServerResponse) => proxy.handle(req, res),
     })
     const disposeTools = registerHostTools(ctx, {
