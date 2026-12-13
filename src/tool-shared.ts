@@ -63,7 +63,8 @@ export interface ToolExecContext {
   signal?: AbortSignal // the kernel's cooperative cancellation, forwarded to the remote command
   agent?: unknown // the agent that issued the call; the reveal state is keyed by it
 }
-/** Evaluated once per step, before the tool batch: a `false` result hides the tool from declarations and dispatch alike. */
+/** The pre-0.3 gate: evaluated once per step, before the tool batch, where a `false` result hides the tool from
+ * declarations and dispatch alike. DSH 0.2.3-alpha.2 removed it from its root registry, so it is only the fallback. */
 export interface ToolRegistrationOptions {
   when?: (context: { agent?: unknown; signal?: AbortSignal }) => boolean | Promise<boolean>
 }
@@ -81,8 +82,17 @@ export interface ToolDefinition {
   isConcurrencySafe: () => boolean
   execute: (args: unknown, context?: ToolExecContext) => Promise<unknown>
 }
+/** A source a root registry queries once per viewing scope (0.3.0+ `ctx.tools.include`): the entries one agent — or
+ * the unscoped context, when `scope` is omitted — may see. The kernel reads it again on every query, so a source that
+ * answers differently after a reveal needs no re-registration. */
+export interface ToolSource {
+  get: (name: string, scope?: object | null) => ToolDefinition | undefined
+  getAll: (scope?: object | null) => ToolDefinition[]
+}
 export interface ToolsRegistry {
   register: (definition: ToolDefinition, options?: ToolRegistrationOptions) => () => void
+  /** Present on a root registry (0.3.0+): include a source the kernel asks per scope instead of per step. */
+  include?: (source: ToolSource) => () => void
 }
 /** Every member is optional: a tool runs against whatever the Host half mounted, and a missing one is an answer, not a crash. */
 export interface ToolService {
