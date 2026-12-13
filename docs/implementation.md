@@ -18,10 +18,8 @@ dsh-remote-go
 │  ├─ tools-report.ts       remote_host_report：diagnose 十项体检 + 连接日志（白名单投影）
 │  ├─ tools-exec.ts         remote_exec：复用活连接的远端命令（读模式允许列表、写模式配置开关）
 │  ├─ tool-shared.ts        三个工具共用的投影、脱敏与错误词汇（唯一出口）
-│  ├─ admission.ts          DSH 准入装配：把 `ctx.get('connection').requestRejection` 变成每请求闸门
-│  ├─ api.ts                本地 HTTP 路由与准入（契约实现；SSE 转发给 events.ts）
+│  ├─ api.ts                本地 HTTP 路由（契约实现；SSE 转发给 events.ts）；鉴权由 DSH 路由层完成
 │  ├─ events.ts             两条 SSE 通道：状态订阅者、日志订阅者与游标重放、上限与心跳
-│  ├─ request-trust.ts      本地 API 与同源代理共用的 Host/Origin 栅栏（单一实现）
 │  ├─ proxy/                浏览器半端的同源远端代理（前缀 HTTP + 每主机 WebSocket + cookie jar）
 │  ├─ service.ts            公共 facade：装配 ctx（依赖 + 可变状态）并委托给下面 6 个协作者
 │  ├─ connect/              连接管线：目标解析 → transport → probe → 托管 Node → 启动/收养（含「存活但没接管成功」的提问）→ 隧道 → 校验；本地重启与远端重挂也在这里
@@ -35,7 +33,8 @@ dsh-remote-go
 │  ├─ connect-log.ts        连接日志：每次连接的重置与边界行、失败分解、环形缓冲下限、日志尾与可见状态
 │  ├─ diagnostics.ts        10 项诊断检查表（只读投影，不新建连接）
 │  ├─ ssh.ts                ssh2 封装：指纹策略、认证回退、exec、forwardOut
-│  ├─ ssh-config.ts         ~/.ssh/config 解析与别名发现
+│  ├─ ssh-config.ts         ~/.ssh/config 解析、别名发现与 `ssh -G` 有效值合并
+│  ├─ ssh-g.ts               本机 OpenSSH `ssh -G` 的读取与解析（连接路径优先，失败回退解析器）
 │  ├─ known-hosts.ts        known_hosts 只读解析 + OpenSSH SHA256 指纹
 │  ├─ local-ssh.ts          读取本机 ~/.ssh 材料（只读）
 │  ├─ probe.ts              远端环境探测（单条 POSIX sh，key<TAB>value）
@@ -48,10 +47,10 @@ dsh-remote-go
 │  ├─ local-download.ts     本机落盘：唯一文件/目录、流式写入、重名自动改名
 │  ├─ download-jobs.ts      Host 侧下载任务：准备、进度节流、TTL/取消/容量上限
 │  ├─ tunnel.ts             本地回环 TCP ↔ SSH forwardOut
-│  ├─ store.ts              hosts/settings/secrets 持久化与内存缓存
-│  ├─ atomic-json.ts        原子 JSON 写（tmp + wx + fsync + rename 重试）
+│  ├─ store.ts              HostStore：hosts/settings 的清洗、内存缓存与 StateMedium 端口
+│  ├─ state-medium.ts       生产 StateMedium：DSH storage domain + 旧版 JSON 的一次性导入
 │  ├─ settings.ts           设置与主机条目的默认值/校验/清洗
-│  ├─ secrets.ts            DSH 凭据存储适配（`<owner>/<id>` 记录键；密码不落 hosts.json）
+│  ├─ secrets.ts            DSH 凭据存储适配（`<owner>/<id>` 记录键；密码与 launch token 都不落文件）
 │  ├─ layout.ts             远端目录布局（~/.dsh 与插件状态目录）
 │  ├─ version.ts            版本解析/比较/Node 门槛
 │  ├─ local-version.ts      本机 DSH 版本探测（env → clientModules → package.json）
@@ -80,22 +79,18 @@ dsh-remote-go
 stage/unstage 步骤；`dist/` 已被 `.gitignore` 忽略。`pnpm test` / `gate` / `verify` 会先构建，测试直接用
 `node --test test/unit/*.test.ts` 跑 TypeScript 源码。
 
-依赖方向单向：`index → service`；`service` 建好 `ctx` 后委托 `host-registry` / `connect/` / `host-lifecycle` / `connect-progress` / `prompts`。`connect/ → host-lifecycle / prompts / connect-progress`，`host-lifecycle` 不依赖 pipeline（重连由 pipeline 发起），`prompts`/`connect-progress` 是叶子；低层模块不反向依赖 `service`，`api.ts` 只依赖 `service` 的公开方法与 `errors`/`util`（Host/Origin 栅栏与同源代理共用 `request-trust.ts`，不复制实现）。`host-runtime.ts` 是 runtime 形状的唯一来源，`host-view.ts` 是 `HostView` 的唯一投影，日志尾长度与可见状态由 `connect-log.ts` 决定；三者都不做 I/O，新增字段或视图只改一处。
+依赖方向单向：`index → service`；`service` 建好 `ctx` 后委托 `host-registry` / `connect/` / `host-lifecycle` / `connect-progress` / `prompts`。`connect/ → host-lifecycle / prompts / connect-progress`，`host-lifecycle` 不依赖 pipeline（重连由 pipeline 发起），`prompts`/`connect-progress` 是叶子；低层模块不反向依赖 `service`，`api.ts` 只依赖 `service` 的公开方法与 `errors`/`util`（鉴权统一由 DSH 路由层完成，`api.ts` 只依赖 service 的公开方法）。`host-runtime.ts` 是 runtime 形状的唯一来源，`host-view.ts` 是 `HostView` 的唯一投影，日志尾长度与可见状态由 `connect-log.ts` 决定；三者都不做 I/O，新增字段或视图只改一处。
 
 `src/runtime/` 是状态机的两半：`rules.ts` 持有 `Record<EventType, Rule>` 规则表（31 个事件的 guard/apply/effects）与 `move`/`epochAfter`/`progressOf` 等纯辅助，`fsm.ts` 是 `transition()` 引擎、`SessionState`/`RefusalReason` 类型、`stillWanted`/`isActivityCurrent` 与 `writeBack`。两个文件都在 600 行以内，所以 P7 的 `scripts/architecture-budget.json` 不再有 `fileLength` 例外（表在 `runtime/rules.ts`，引擎在 `runtime/fsm.ts`）。
 
 ## 2. Host 入口与装配
-`src/index.ts#apply(ctx, config)`：解析 `$DSH_HOME` 与插件状态目录 → `HostStore` → `SecretStore`（没有 `credentials` 服务时降级为仅内存）→ `RemoteGoService`（注入 store/home/logger/secrets/本地版本/指纹确认超时）→ 组装准入函数 `admit` → `createApi({ service, getOrigin, admit, logger, diagnostics })` 在 `ctx.effect` 内挂到 `webServer` 的 `/dsh-remote-go/api` 前缀 → `createRemoteProxy({ webServer, getOrigin, admit, resolveHost: service.webViewTarget })` 挂到 `/dsh-remote-go/remote/` 前缀，并在 service 的每次 `state` 上 `proxy.sync(service.hostIds())`（保持每主机一条升级路由）→ 异步 `service.init()` + `detectLocalVersion`/`detectLocalEnginesNode`（读不到版本记 warn）→ 卸载时 `api.dispose()`、`proxy.dispose()`、`service.shutdown()`、注销两条路由。
+`src/index.ts#apply(ctx, config)`：解析 `$DSH_HOME` 与插件状态目录 → `createStateMedium`（DSH storage domain；组合里没有时降级为内存）→ `HostStore` → `SecretStore`（没有 `credentials` 服务时降级为仅内存）→ `RemoteGoService`（注入 store/home/logger/secrets/本地版本/指纹确认超时）→ `createApi({ service, logger, diagnostics })` 在 `ctx.effect` 内挂到 `webServer` 的 `/dsh-remote-go/api` 前缀 → `createRemoteProxy({ webServer, getOrigin, resolveHost: service.webViewTarget })` 挂到 `/dsh-remote-go/remote/` 前缀，并在 service 的每次 `state` 上 `proxy.sync(service.hostIds())`（保持每主机一条升级路由）→ 异步 `service.init()` + `detectLocalVersion`/`detectLocalEnginesNode`（读不到版本记 warn）→ 卸载时 `api.dispose()`、`proxy.dispose()`、`medium.dispose()`、`service.shutdown()`、注销两条路由。
 
-`admit = createAdmission(ctx, logger)`（`admission.js`）是**两条路由唯一的准入入口**：`ctx.get('connection')?.requestRejection(req)`，返回内核的拒绝状态（401 浏览器会话未认证/失效，403 Host 或 Origin 不通过）或 `undefined` 表示放行。三条约束固定在这里，不在 `api.js`/`proxy/` 里各写一份：
+**鉴权只有一层：DSH 的路由级 `auth`。** API 前缀声明 `auth: (request) => request.url.pathname === API_HEALTH_PATH ? 'anonymous' : 'required'`，同源代理固定 `required`；Connection 在 handler 之前完成 Host/Origin 来源检查与浏览器会话认证，`anonymous` 的 `/health` 同样过来源检查。插件不再读取 `connection.requestRejection`（0.3.0 的包源码里已没有这个方法），也不在 `api.js`/`proxy/` 里重复裁决。`optional = ['credentials']` 只声明可选依赖，不是访问凭据；其余依赖都是 node 内置模块或本仓库模块，发布包 `dependencies: {}`。
 
-- **`connection` 是 optional，且必须用 `ctx.get` 读**。Cordis 对插件 fiber 未 inject 的服务直接 `ctx.connection` 会抛错（`cannot get property "connection" without inject`），旧内核也可能没有这个服务；`ctx.get('connection')` 与 `SecretStore` 读 `credentials` 走同一条路径。服务缺失时 `admit` 返回 `undefined`，API 回落到 `x-dsh-remote-go` 标识头 + 同源栅栏，代理回落到 Host/Origin 栅栏——插件在旧内核上仍可用，不会因为准入不可用而全站 403。
-- **服务存在时每条请求先过准入，再进路由分发**。HTTP 侧拒绝时直接回该状态 + `{ ok:false, error:ErrorView }`；升级侧拒绝时回 `HTTP/1.1 <code>` 后关闭 socket（升级错误只能写在 socket 上）。
-- **准入抛错按拒绝处理**（回 500 + `internal`，不落到 `invalid-input`），绝不因为检查本身失败而放行；`ctx.get` 本身抛错则只记 warn 并按「服务缺失」降级（那次读取无法判断请求本身）。三条分支由 `admit` 的单测覆盖。
+模型工具在同一条 `ctx.effect` 里装配：`registerHostTools(ctx, { service, logger, exec: { allowWrite } })`（`tools*.ts`）。**`tools` 不进 `inject`**：它是可选服务，注册**总是**走 `ctx.inject(['tools'], (scoped) => registerOn(scoped, scoped.tools, …))`——cordis 在服务缺失时 park 那个子 fiber，服务出现**或被替换**时重新 apply，所以缺 `tools` 的宿主不会把整个插件停在 state 0（那会连主机条与 HTTP API 一起不可用），服务晚到或重载也不会永久丢工具；`ctx.inject` 返回的是 **fiber 不是 disposer**，本模块返回的清理函数对它调 `dispose()`（并在抛错时记 warn，`index.js` 的卸载还额外 try/catch 包一层，保证 proxy / api / SSH / 路由的清理照跑）。老内核没有 `ctx.inject` 时退回 `ctx.get('tools')`，取不到就记一条 info 并跳过注册；定义被内核拒绝时只记一条 warn，其余工具照常注册。默认可见的只有解锁入口 `remote_tools`：三个工具放在一个按 agent 求值的源里，0.3.0 的根注册表经 `ctx.tools.include(source)` 每次查询带着查看方 agent 调 `get` / `getAll`，未解锁时既不进声明也不进分发；`include` 不可用或被拒绝时失败关闭（只留入口）。解锁状态按 agent 记在 `WeakSet`（外加一个有界 Session id 集合）里，不落盘。工具没有主机增删改 / 连接 / 断开——那是主机条的事。唯一能改远端的是 `remote_exec`，它复用已认证的 SSH 连接（`runtime.ssh.exec`），读模式走只读程序允许列表，写模式要求插件配置 `exec.allowWrite` 与调用参数 `confirm` 同时成立，两处都不依赖 DSH 的审批 ask。它只注册在 Host 半端，`package.json` 的 `dsh.client` 与远端都没变。
 
-`/health` 是唯一豁免：它是契约里的存活探针、不返回状态数据，因此不要求浏览器会话，但仍过 Host/Origin 栅栏（见 [api.md](api.md)）。`optional = ['connection','credentials']` 只声明可选依赖，不是访问凭据；其余依赖都是 node 内置模块或本仓库模块，发布包 `dependencies: {}`。
-
-模型工具在同一条 `ctx.effect` 里装配：`registerHostTools(ctx, { service, logger, exec: { allowWrite } })`（`tools*.ts`）。**`tools` 不进 `inject`**：它是可选服务，注册**总是**走 `ctx.inject(['tools'], (scoped) => registerOn(scoped, scoped.tools, …))`——cordis 在服务缺失时 park 那个子 fiber，服务出现**或被替换**时重新 apply，所以缺 `tools` 的宿主不会把整个插件停在 state 0（那会连主机条与 HTTP API 一起不可用），服务晚到或重载也不会永久丢工具；`ctx.inject` 返回的是 **fiber 不是 disposer**，本模块返回的清理函数对它调 `dispose()`（并在抛错时记 warn，`index.js` 的卸载还额外 try/catch 包一层，保证 proxy / api / SSH / 路由的清理照跑）。老内核没有 `ctx.inject` 时退回 `ctx.get('tools')`，取不到就记一条 info 并跳过注册；定义被内核拒绝时只记一条 warn，其余工具照常注册。默认可见的只有解锁入口 `remote_tools`：三个工具放在一个按 agent 求值的源里，0.3.0 的根注册表经 `ctx.tools.include(source)` 每次查询带着查看方 agent 调 `get` / `getAll`，未解锁时既不进声明也不进分发；没有 `include` 的旧内核退回每步评估的 `ToolRegistrationOptions.when`。`include` 被拒绝时失败关闭（只留入口）。解锁状态按 agent 记在 `WeakSet`（外加一个有界 Session id 集合）里，不落盘。工具没有主机增删改 / 连接 / 断开——那是主机条的事。唯一能改远端的是 `remote_exec`，它复用已认证的 SSH 连接（`runtime.ssh.exec`），读模式走只读程序允许列表，写模式要求插件配置 `exec.allowWrite` 与调用参数 `confirm` 同时成立，两处都不依赖 DSH 的审批 ask。它只注册在 Host 半端，`package.json` 的 `dsh.client` 与远端都没变。
+`remote_exec` 是 **legacy**：只保留现有读取允许列表与写模式门，不再扩展能力。需要“本地会话在远端机器上执行工具”时，改用 DSH 0.3 的 `exec-host` bundle（[client-ui-exec-host](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-exec-host)）；它逐 Session 选择主机与目录，把 read/write/edit/bash/glob/grep/skill 都放到远端，覆盖 `remote_exec` 的场景，但不启动远端 DSH、也不接管界面。
 
 ## 3. 连接管线
 入口 `RemoteGoService#connect(id)` 只登记参数（密码、是否保存），交给 `connect/pipeline.js#startConnect`，把 `runtime.connectPromise` 设为 `connectPipeline(ctx, runtime)` 后立即返回；进度全走 `state` 事件。顺序：
@@ -161,18 +156,16 @@ teardown（`host-lifecycle.js#teardownRuntime`）是唯一收尾路径：取消�
   心跳。成功挂载会清掉 `restart-stop` 来源的 warning，`alongside` 提示保留。
 
 ## 4. SSH、指纹与运行时
-`ssh.js` 封装 ssh2：`hostVerifier` 计算 `SHA256:<base64>`，按 `pinnedFingerprint` → `knownHostFingerprints` → `hostKeyPolicy` 决策；认证回退只有私钥文件 →（密码认证时）密码，不支持 Agent；`exec(command,{timeoutMs,stdin})` 统一返回 `{ code, stdout, stderr }`，`forwardOut` 供隧道与跳板机。`onHostKey` 由 service 提供：`strict` 直接抛 `host-key-unknown`，否则把指纹挂到 runtime 并返回 promise，`confirmFingerprint()` 或 120s 超时后 resolve。
+`ssh.js` 封装 ssh2：`hostVerifier` 计算 `SHA256:<base64>`，按 `pinnedFingerprint` → `knownHostFingerprints` → `hostKeyPolicy` 决策；认证回退只有私钥文件 →（密码认证时）密码，不支持 Agent；`exec(command,{timeoutMs,stdin})` 统一返回 `{ code, stdout, stderr }`，`forwardOut` 供隧道与跳板机。`onHostKey` 由 service 提供：`strict` 直接抛 `host-key-unknown`，否则把指纹挂到 runtime 并返回 promise，`confirmFingerprint()` 或 120s 超时后 resolve。连接别名时 `connect/transport.ts` 先走 `resolveEffectiveDestination`：`ssh -G -F <configPath> <alias>` 给出 host/user/port/identityfile/proxyjump 的有效值，失败（没有本地 `ssh`、文件不可读、超时）才回退纯解析器；字面地址仍只按解析器处理，不套用 `Host` 块。
 
 - 本机版本：`local-version.js#detectLocalVersion` 依次 `DSH_VERSION`/`DSH_RUNTIME_VERSION`、`clientModules.graph().release.version`、`@deepseek-ai/dsh/package.json`；目标版本恒等于本机版本。
 - `bootstrap.js#planNpx` 只产出 `npx -y @deepseek-ai/dsh@<version>` 固定模板，`verifyNpxVersion` 回读不等即 `version-mismatch`。
 - 托管 Node 版本取本机 DSH `engines.node` 下限（`node-runtime.js` 负责下载、SHA-256 校验、解压与复用）；`remote-web.js` 持有全部远端 shell 命令模板：启动脚本写 `logs/web.log` 并读 `dsh web:` 行，`run/web.json` 记录 pid/port/token/version/profile/dshHome/launch 标记。token 从同一行里按允许列表提取（含百分号转义、引号等字符时留空，接管退回到读日志末行），所以接管一个健康实例不再依赖共享日志的最后一行（#103）。
 
 ## 5. 本地 HTTP API 与同源远端代理
-`api.js`：`webServer.register({ kind:'prefix', path:API_PREFIX, auth: (request) => request.url.pathname === API_HEALTH_PATH ? 'anonymous' : 'required', handler })`——`auth` 是 DSH 0.3 起的路由级鉴权（默认 `required`），只给 `/health` 放行，旧内核忽略该字段；每条请求再过 `admit`（§2，`/health` 除外），再按路由走 `authorize()`（`x-dsh-remote-go: 1` + Host 自检 + Origin 同源 + 拒绝 cross-site）或两条 SSE 路由（`/events`、`/events/logs`）的 `authorizeOrigin()`（EventSource 不能加头，Host 自检与同源栅栏照旧）；`/health` 免会话、但同样过 Host/Origin 栅栏。Host 自检就是 `request-trust.js#sameServerHost`（与代理侧同一份实现）：Host 必须指向本机监听 origin，loopback 拼写互换，省略默认端口按协议折算——DNS rebinding 下攻击页的 `Host` 是攻击者域名，这一条是唯一能拦下它的检查，`/events` 只有这一道。解析器需要改写的 authority 一律拒绝（`user@host`、反斜杠、`#`/`?`、尾点 `127.0.0.1.`、补零端口 `:057442` 等），因为浏览器只会送出序列化后的 authority，而按改写结果比对会把 `attacker.example@127.0.0.1:port` 当成回环。`getOrigin()` 在监听尚未绑定（或内核没有该方法）时返回 null，此时 Host 自检跳过、保留旧行为：受支持的 `engines.dsh` 范围都提供 `webServer.getOrigin`，这一边界只为不让内核差异把插件变成全 403。`Origin` 同源比较用 `request-trust.js#sameServerOrigin`（回环拼写互换、默认端口折算），不是字符串相等：用 `http://localhost:<port>` 打开 GUI 与内核给出的 `127.0.0.1:<port>` 是同一个 origin，字符串比较会把这类用户的写请求全判成 403。请求体上限 1 MiB，超出先回 **413**（JSON `ErrorView`）再结束，不 `req.destroy()`（否则客户端只看到 `ECONNRESET`）；错误统一 `{ ok:false, error:ErrorView }`，`invalid-input`→400、其余业务错误→409、`internal`→500，且 `ErrorView` 在 `toErrorView` 里统一脱敏并限长（审计 §A）；连接日志在 `appendConnectLog` 写入时脱敏并 `headTail` 限长（`remote-web.js` 的 `onLine` 首行就是带 token 的 launch URL，`HostView.logs` / SSE / 诊断导出读的都是这个 ring，所以 `/state` 与 `/events` 不含 token）；SSE 拆成两条通道（`events.js`）：状态通道在 `service.on('state')` / `service.on('download')` / `service.on('remote-unreachable')` 上广播完整快照（`hosts[].logs` 恒为 `[]`），连接先推一帧、15s 一次 `ping`；日志通道在 `service.on('logs')` 上按每台日志可见主机合帧（150ms），帧带 `hostId`/`attempt`/`seq` 与 `id:`，`Last-Event-ID` 可续传、不可续即 `reset` 重放尾部。两条通道各有 8 个订阅者的独立上限（第 9 个踢各自集合里最旧的）、慢消费者与超过 1 MiB 的帧直接丢弃，日志帧另有 64 KiB / 120 行/帧的上限。重启 / 关闭两个一次性动作的路由同样挂在同一 dispatcher 之后，自动继承 `admit`，不单独放行。路由与字段见 [api.md](api.md)；`/diagnostics/self` 额外返回 Host 入口、`engines.node` 与 client-module 图行（`home`/`stateDir` 已脱敏），用于验收/排障。下载任务由 `download-jobs.js` 管理：`POST /downloads` 启动、`/status` 轮询、`DELETE` 取消；Host 用同一条 SSH/SFTP 连接把文件或文件夹**流式写入用户选择的本地目录**，不返回二进制字节、不打包 ZIP、不在远端落盘（取消会清理由本次任务创建的文件/目录）。`destination` 由 `local-download.js#destinationPolicy` 校验：必须在用户主目录下，且不是系统 / 自启动（`Startup`、`autostart`、`systemd`、macOS `Library/LaunchAgents` 等）/ 凭据（`.ssh`、`.gnupg`）/ 登录脚本与配置（`.bashrc`、`.profile`、`.xsessionrc`、`.config`、`.local` 等）目录；**远端命名的最终路径**（`base/<远端名>`）再跑一次同一策略并拒绝受保护位置的上级目录（`assertCandidateAllowed`），拒绝时零写入。`POST /downloads` 在 `service.startRemoteDownload` 里同步校验 destination（坏路径直接 400，不创建任务、不占 job 槽）。主机 `id` 只由 `store.js#upsertHost` 签发，客户端传来的未知或畸形 id 一律换成新的 `h_*`；`POST /local-version` 只在探测失败时接受回填，且不低于 `engines.dsh` 下限。
+`api.js`：`webServer.register({ kind:'prefix', path: API_PREFIX, auth: (request) => request.url.pathname === API_HEALTH_PATH ? 'anonymous' : 'required', handler })` 挂 API 前缀，同源代理固定 `required`。鉴权、Host/Origin 来源检查与浏览器会话认证全部由 DSH 在 handler 之前完成（见 §2）；handler 只做路径匹配、SSE 分发与 JSON 错误映射。请求体上限 1 MiB，超出先回 **413**（JSON `ErrorView`）再结束，不 `req.destroy()`（否则客户端只看到 `ECONNRESET`）；错误统一 `{ ok:false, error:ErrorView }`，`invalid-input`→400、其余业务错误→409、`internal`→500，且 `ErrorView` 在 `toErrorView` 里统一脱敏并限长（审计 §A）；连接日志在 `appendConnectLog` 写入时脱敏并 `headTail` 限长（`remote-web.js` 的 `onLine` 首行就是带 token 的 launch URL，`HostView.logs` / SSE / 诊断导出读的都是这个 ring，所以 `/state` 与 `/events` 不含 token）；SSE 拆成两条通道（`events.js`）：状态通道在 `service.on('state')` / `service.on('download')` / `service.on('remote-unreachable')` 上广播完整快照（`hosts[].logs` 恒为 `[]`），连接先推一帧、15s 一次 `ping`；日志通道在 `service.on('logs')` 上按每台日志可见主机合帧（150ms），帧带 `hostId`/`attempt`/`seq` 与 `id:`，`Last-Event-ID` 可续传、不可续即 `reset` 重放尾部。两条通道各有 8 个订阅者的独立上限（第 9 个踢各自集合里最旧的）、慢消费者与超过 1 MiB 的帧直接丢弃，日志帧另有 64 KiB / 120 行/帧的上限。重启 / 关闭两个一次性动作的路由同样挂在同一 dispatcher 之后，自动继承路由 `auth`，不单独放行。路由与字段见 [api.md](api.md)；`/diagnostics/self` 额外返回 Host 入口、`engines.node` 与 client-module 图行（`home`/`stateDir` 已脱敏），用于验收/排障。下载任务由 `download-jobs.js` 管理：`POST /downloads` 启动、`/status` 轮询、`DELETE` 取消；Host 用同一条 SSH/SFTP 连接把文件或文件夹**流式写入用户选择的本地目录**，不返回二进制字节、不打包 ZIP、不在远端落盘（取消会清理由本次任务创建的文件/目录）。`destination` 由 `local-download.js#destinationPolicy` 校验：必须在用户主目录下，且不是系统 / 自启动（`Startup`、`autostart`、`systemd`、macOS `Library/LaunchAgents` 等）/ 凭据（`.ssh`、`.gnupg`）/ 登录脚本与配置（`.bashrc`、`.profile`、`.xsessionrc`、`.config`、`.local` 等）目录；**远端命名的最终路径**（`base/<远端名>`）再跑一次同一策略并拒绝受保护位置的上级目录（`assertCandidateAllowed`），拒绝时零写入。`POST /downloads` 在 `service.startRemoteDownload` 里同步校验 destination（坏路径直接 400，不创建任务、不占 job 槽）。主机 `id` 只由 `store.js#upsertHost` 签发，客户端传来的未知或畸形 id 一律换成新的 `h_*`；`POST /local-version` 只在探测失败时接受回填，且不低于 `engines.dsh` 下限。
 `proxy/` 是浏览器半端的远端界面承载面（契约「远端界面同源代理」）：`parseViewPath` 把
-`/dsh-remote-go/remote/<hostId>/<rest>` 拆成主机与上游路径；`handle` 与 `handleUpgrade` 都先过 `admit`
-（代理后面是一台已连接主机的**远端会话 cookie**，只有通过 DSH 准入的调用方才能用它），再过
-`request-trust.js#trustedRequest` 的同源栅栏（Host/Origin 同源、非 cross-site）；请求经 `upstreamHeaders`
+`/dsh-remote-go/remote/<hostId>/<rest>` 拆成主机与上游路径；`handle` 与 `handleUpgrade` 只检查代理是否已 dispose、local origin 是否就绪（鉴权已由路由层完成）；请求经 `upstreamHeaders`
 **按白名单**只转发 `accept*`（含 `accept-encoding`）/ `content-*` / `range` / `if-*` / `cache-control` /
 `user-agent` / `x-requested-with`（升级另加 WebSocket 握手头），本机会话的 `authorization` / `cookie` / `x-dsh-*` 与
 `forwarded` / `x-forwarded-*` / `sec-fetch-*` 一律丢弃；随后把 `Host`/`Origin` 改写为该主机的
@@ -192,32 +185,17 @@ socket 并清空 jar。
 
 ### `ctx.connection.fetch.register` 的评估结论：不接
 
-issue 给的另一条路是「精确路由改挂 `ctx.connection.fetch.register`」。核对运行中内核（0.2.2-rc.3）的类型声明
-与实现后，结论是**不接，准入统一走 `requestRejection`**：
+精确路由做不到「任意方法 + 任意子路径 + 二进制/SSE 原样转发 + WebSocket 升级」，而 `fetch: Request => Response` 也没有升级 socket。代理必须继续用 `webServer.register` / `registerUpgrade` 直接操作 `req`/`res` 与原始 socket（cookie jar、逐跳字段过滤、`Host`/`Origin` 改写、CSP `frame-ancestors` 移除、`Location` 折回）。
 
-- `fetch.register` 是 **exact Fetch-route registry**（`HostConnectionFetch#register`）：路由形状是
-  `{ path, methods, requestBody, fetch(Request) => Response }`，`path` 是共享 `/api` 通道下的**精确路径**。
-  它没有前缀匹配，表达不了 `/dsh-remote-go/remote/<hostId>/<rest>` 这种「任意方法 + 任意子路径 + 二进制 /
-  SSE 原样转发」的前缀转发。
-- 它不接管 HTTP 升级。远端唯一的 WebSocket 是 `/api/remote.mux`，需要「每台已连接主机一条精确升级路由 +
-  自定义握手改写」，只能用 `webServer.registerUpgrade`；`fetch: Request => Response` 契约里没有升级 socket。
-- 迁过去的代价是把整个传输层塞进一个更窄的接口：cookie jar、逐跳字段过滤、`Host`/`Origin` 改写、CSP
-  `frame-ancestors` 移除、`Location` 折回、流式响应都依赖直接操作 `req`/`res` 与原始 socket，同一个请求 /
-  响应转换会被迫重写一遍，回归风险远大于收益。
-- 内核为「另一条 Web 路由」准备的入口本来就是 `requestRejection`（JSDoc：*Apply Connection's Host/Origin
-  checks and browser authentication to another Web route*），语义一致且不用搬传输层。因此本仓库用 `admit`
-  统一准入，路由继续挂 `webServer.register` / `registerUpgrade`。
+准入不再由插件承担：DSH 0.3 的 `webServer.register` 路由 `auth` 在 handler 之前完成 Host/Origin 来源检查与浏览器会话认证；`connection.requestRejection` 已从运行内核移除，插件也不再探测它。
 
 ## 6. 持久化
-本地 `$DSH_HOME/remote-go/`：
 
-| 文件 | 内容 | 权限 |
-|---|---|---|
-| `hosts.json` | 主机清单（地址、认证、跳板机、存活策略、残留实例策略 `stalePolicy`、指纹 pin、时间戳） | 0600 |
-| `settings.json` | 设置（见契约 SettingsView） | 0600 |
-| `secrets.json` | 仅 `saveTokens=true` 时保存的 launch token | 0600 |
+`HostStore` 只负责清洗与内存缓存，持久化交给 `StateMedium`：`read()` 返回一份 `{ hosts, settings }` 文档，`write()` 原子落盘。生产实现是 `state-medium.js#createStateMedium`——用 `ctx.get('storageDomain')` 打开 DSH 的存储域（`name: 'dsh_remote_go'`，下划线是 `UNIT_NAME_RE` 的要求；`version: 1`，单个 global 文档，没有表），依赖-free 的 schema 只做透传，真正的字段校验仍在 `settings.ts`。域层负责耐久写与变更顺序；组合里没有 storage domain 时降级为内存并记一条 warn（0.3 的 base profile 总是挂载它）。
 
-全部走 `atomic-json.js`：目录 0700、文件 0600、临时文件 `wx`、fsync、rename 重试、失败清理临时文件。只有**解析失败**（内容不是 JSON）的文件先改名为 `<name>.corrupt-<stamp>` 再回落到默认值；读取错误（EACCES/IO）只回落、不改名（`readJsonFile` 返回 `unreadable` 与 `corrupt` 两种状态，`HostStore.corrupt` 只在后者置位，并随下一次成功写入清除）。`HostStore.corrupt` 经 `HostView.storeCorrupt` / `StateView.storeCorrupt` 与 `/diagnostics/self` 暴露，下一次写入不会覆盖那份字节；`saveSettings` 与**当前值**深合并（不是与默认值），`saveToken` 先 `load()` 再写。密码不进 `hosts.json`：保存时写 DSH 凭据存储，记录键必须是 DSH 的 `<owner>/<id>` 形式（`dsh-remote-go/ssh-password-h-<id>`，两段都只能是小写字母/数字/连字符）——旧的冒号键会在下次启动读取整个凭据文件时被拒绝，连其它插件的凭据一起失效；删除主机或把认证改成密钥时删除该记录。远端 `~/.dsh/remote-go/`：`logs/web.log`、`run/web.json`、`node/`、`downloads/`；远端 DSH 自己的数据始终在 `~/.dsh`，本插件不写它的插件、配置或凭据。
+首次进入时若域文档还是初始值，`state-medium.js` 会从旧版 `$DSH_HOME/remote-go/hosts.json` / `settings.json` 导入一次并写回域；导入后旧文件保持原样，不再读取。旧 `hosts.json` 内容不是 JSON 时 `HostStore.corrupt` 置位（`HostView.storeCorrupt` / `StateView.storeCorrupt` / `/diagnostics/self`），主机列表回落为空，成功写回后清除。`saveSettings` 与**当前值**深合并（不是与默认值），`HostStore` 不再接触文件。
+
+密码与 launch token 都写 DSH 凭据存储，记录键必须是 `<owner>/<id>`（`dsh-remote-go/ssh-password-h-<id>` 与 `dsh-remote-go/launch-token-h-<id>`，两段都只能是小写字母/数字/连字符）。`saveTokens` 关闭时会删除已保存的 token；删除主机时密码与 token 一起删除。远端 `~/.dsh/remote-go/` 仍是 `logs/web.log`、`run/web.json`、`node/`、`downloads/`；远端 DSH 自己的数据始终在 `~/.dsh`，本插件不写它的插件、配置或凭据。
 
 ## 7. Client 半端
 `client.js` 是**单文件、无构建**的浏览器插件：`window.__ModuleLoader__.load({ id, factory(require) })`，只 `require('react')`。
@@ -247,17 +225,16 @@ issue 给的另一条路是「精确路由改挂 `ctx.connection.fetch.register`
 ## 8. 测试、结构守卫与维护约定
 | 层 | 文件 | 覆盖 |
 |---|---|---|
-| 纯函数 | `util/version/ssh-config/known-hosts/redact/settings/local-version/probe/remote-files/local-download` | 解析、比较、指纹、脱敏（表驱动：端口不算密码、裸 `token=`、`x-*-token`）、校验、远端路径、本机落盘与重名改名、下载目标目录策略（home / 系统 / 自启动 / 凭据） |
-| 准入栅栏 | `request-trust`（经 `api` / `remote-proxy` 用例覆盖） | `Host` 同源（loopback 互换、默认端口折算）、`Origin` 同源、`cross-site` 拒绝 |
+| 纯函数 | `util/version/ssh-config/ssh-g/known-hosts/redact/settings/local-version/probe/remote-files/local-download` | 解析、比较、指纹、脱敏（表驱动：端口不算密码、裸 `token=`、`x-*-token`）、校验、远端路径、本机落盘与重名改名、下载目标目录策略（home / 系统 / 自启动 / 凭据） |
 | 运行时 | `node-runtime/bootstrap/remote-web/remote-proc/tunnel/ssh` | 托管 Node、npx 判定与命令模板、启动/收养、URL/token 握手、隧道、认证与指纹 |
 | 同源代理 | `remote-proxy` | 视图路径解析、cookie jar（路径与过期、按 remote authority 重置、64 条上限、`Secure` 不入 jar）、Host/Origin 栅栏、准入拒绝（HTTP 与升级）、请求头白名单（表驱动）、响应头阻止列表（表驱动）、`Location` 折回与绝对地址丢弃、HTTP 转发、升级转发、上游无响应 30s 超时（HTTP 与握手） |
-| 服务 | `service/api/store/secrets/password/key-files/host-key/download-jobs/remote-restart/stop-remote` | 连接管线、指纹确认、冲突、重连/存活、重启状态机、关闭远端（状态机 + 归属授权 + registry 清理 + `keepAlive:"stop"` 不重复信号）、kill 授权与 `/proc` 身份校验、重挂后重启冲突、心跳确认、端口重解析与重挂、监听器重建（localProbe/先建后关/viewRev/退避/teardown 等待）、诊断、DSH 准入 / Host 自检 / SSE 鉴权（状态与日志两条通道各 8 个客户端上限）、`ErrorView` 脱敏与限长、状态码映射（400/409/413/500）、`localhost` 与 `127.0.0.1` 等价、畸形 id 与越界 keyfile 的 400、原子写与损坏文件隔离、设置深合并、token 落盘、主机 id 签发、下载任务、密码默认保存 / 重启后恢复 / 取消勾选与删主机时清除 |
+| 服务 | `service/api/store/secrets/password/key-files/host-key/download-jobs/remote-restart/stop-remote` | 连接管线、指纹确认、冲突、重连/存活、重启状态机、关闭远端（状态机 + 归属授权 + registry 清理 + `keepAlive:"stop"` 不重复信号）、kill 授权与 `/proc` 身份校验、重挂后重启冲突、心跳确认、端口重解析与重挂、监听器重建（localProbe/先建后关/viewRev/退避/teardown 等待）、诊断、路由 `auth` 声明（API 前缀的 `/health` 例外）、SSE 通道 8 个客户端上限、`ErrorView` 脱敏与限长、状态码映射（400/409/413/500）、畸形 id 与越界 keyfile 的 400、存储域导入与损坏回退、设置深合并、token 落库、主机 id 签发、下载任务、密码默认保存 / 重启后恢复 / 取消勾选与删主机时清除 |
 | 浏览器 | `client.test.js` / `guards.test.js`（client-styles、client-compat） | 模块格式、slot 注册、双语对齐、安全不变量、两种载体、关键组件、重启/关闭按钮与 viewRev 重导航、CSS 卫生 |
 | 模拟远端 | `test/integration/sim.test.js` + `e2e/sim` | 真实 SSH 端点、探针、forwardOut、认证/隧道守卫；远端 stop 真正关闭监听器与 token |
 | 重启/重挂端到端 | `test/integration/remote-restart.test.js` | 真实 SSH + 真实隧道：本地重启换端口、远端自重启（stale registry）被重挂并刷新注册表；监听器重建与重挂后重启冲突在单测覆盖（含三种 keepAlive 的 disconnect 窗口与 removeHost/shutdown） |
 | 关闭/重连端到端 | `test/integration/stop-remote.test.js` | 真实 SSH + 真实隧道：关闭停掉绑定的 pid、远端不再应答、`run/web.json` 清空，重连起新端口/新 token 且不弹冲突 |
 | 按钮真实浏览器 | `test/integration/stop-remote.browser.test.js` | 真实 Chromium：卡片按钮 → 确认框（取消不请求）→ POST → `stopping-remote` 禁用态与进度文案 → 断线卡片可重连 |
-| 模型工具 | `tools.ts` / `tools-report.ts` / `tools-exec.ts` | `tools.test.ts`：注册/注销与输出契约、白名单投影（塞入带 password/token/fingerprint/`~/.ssh` 路径的假 host 断言不外泄）、`includeDisconnected` 过滤与计数、投影多一个字段即失败（planted regression）、服务异常转结构化错误、内核拒装不影响插件激活、`when` 门控按 agent 生效；`tools-report.test.ts`：体检投影、指纹/私钥路径抹除、缺方法与未知主机降级、日志条数上限；`tools-exec.test.ts`：只读允许列表与全部拒绝形状、写模式两道开关、输出截断与脱敏、超时是结果字段 |
+| 模型工具 | `tools.ts` / `tools-report.ts` / `tools-exec.ts` | `tools.test.ts`：注册/注销与输出契约、白名单投影（塞入带 password/token/fingerprint/`~/.ssh` 路径的假 host 断言不外泄）、`includeDisconnected` 过滤与计数、投影多一个字段即失败（planted regression）、服务异常转结构化错误、内核拒装不影响插件激活、scoped source 按 agent 生效；`tools-report.test.ts`：体检投影、指纹/私钥路径抹除、缺方法与未知主机降级、日志条数上限；`tools-exec.test.ts`：只读允许列表与全部拒绝形状、写模式两道开关、输出截断与脱敏、超时是结果字段 |
 | 代理端到端 | `test/integration/remote-proxy.test.js` | 隔离 `dsh web` 实例 → 同源代理 → 真实首页 / 插件资源 / WebSocket 升级 |
 | 真实浏览器 | `test/integration/web.e2e.js` / `desktop.e2e.js` / `browser-carrier.test.js` | 打包产物装进隔离 `dsh web` / 桌面端 → 主机条浮窗 → 主题；浏览器载体 → 真实远端页面 + 注入主机条 + 本地意图 + 能力桥（真实点击链接触发顶层新标签、frame 内复制写入真实剪贴板并回执、按 hostId 分区的 localStorage） |
 

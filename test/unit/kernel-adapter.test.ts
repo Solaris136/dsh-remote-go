@@ -1,13 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import http from 'node:http'
-import { createAdmission } from '../../dist/src/admission.js'
-import { createApi } from '../../dist/src/api.js'
 import { createKernelAdapter } from '../../dist/src/kernel-adapter.js'
 import { createSecretStore, passwordRecordKey } from '../../dist/src/secrets.js'
-import { makeTestService } from '../helpers/fake-remote.ts'
 
-const HEADER = { 'x-dsh-remote-go': '1' }
 const silent = { warn() {}, error() {} }
 const boom = () => {
   throw new Error('reflection unavailable')
@@ -40,8 +35,6 @@ const ROW = {
 function healthyCtx() {
   return ctxWith(
     {
-      // A cross-site origin is the one request the kernel itself rejects.
-      connection: { requestRejection: (req) => (req?.headers?.origin === 'https://evil.example' ? 403 : undefined) },
       clientModules: {
         graph: () => ({ rev: '7', release: RELEASE, entries: [ROW] }),
         clientPath: (id) => (id === 'dsh-remote-go' ? 'C:\\tmp\\dsh-remote-go\\client.js' : undefined),
@@ -146,81 +139,6 @@ test('clientPath reports the resolved bundle, its absence and a moved return typ
   assert.match(moved.clientPath('dsh-remote-go').detail, /clientPath\(\) returned a number/)
 })
 
-// --- 3. requestRejection --------------------------------------------------------------------
-
-test('requestRejection keeps the kernel verdict, and only the verdict', () => {
-  const adapter = healthy()
-  const admitted = adapter.requestRejection({ headers: {} })
-  assert.equal(admitted.state, 'ok')
-  assert.equal(admitted.value, undefined)
-  const refused = adapter.requestRejection({ headers: { origin: 'https://evil.example' } })
-  assert.equal(refused.state, 'ok')
-  assert.equal(refused.value, 403)
-})
-
-test('requestRejection reports a missing service as absent and a moved member as changed', () => {
-  const absent = probeIn({}).requestRejection({ headers: {} })
-  assert.equal(absent.state, 'absent')
-  assert.equal(absent.value, null)
-
-  const moved = probeIn({ connection: { requestRejection: 'nope' } }).requestRejection({ headers: {} })
-  assert.equal(moved.state, 'changed')
-  assert.match(moved.detail, /requestRejection is a string/)
-
-  const exploding = {
-    connection: {
-      requestRejection() {
-        throw new Error('kernel exploded')
-      },
-    },
-  }
-  const threw = probeIn(exploding).requestRejection({ headers: {} })
-  assert.equal(threw.state, 'changed', 'a judgement that throws is changed, not absent')
-  assert.equal(threw.reason, 'call-failed')
-})
-
-test('T-f: a lookup that throws is absence, so the local fence still decides', () => {
-  const admit = createAdmission({ get: boom }, { warn() {} })
-  assert.equal(admit({ headers: {} }), undefined, 'a failed lookup must not go dark')
-})
-
-test('T-g: admission fails closed on changed — every request gets 500, never a pass', () => {
-  const logged = []
-  const admit = createAdmission(ctxWith({ connection: { requestRejection: 'nope' } }), {
-    warn: (...args) => logged.push(args.map(String).join(' ')),
-  })
-  for (const req of [
-    { headers: {} },
-    { headers: { origin: 'https://evil.example' } },
-    { headers: { 'x-dsh-remote-go': '1', origin: 'http://127.0.0.1:1' } },
-  ]) {
-    assert.equal(admit(req), 500, 'a check that cannot decide must never admit')
-  }
-  assert.equal(logged.length, 3)
-  for (const entry of logged) assert.match(entry, /admission failed/)
-})
-
-test('T-g: a changed admission turns a real route into 500 with an ErrorView', async () => {
-  const { service } = await makeTestService()
-  const admit = createAdmission(ctxWith({ connection: { requestRejection: 'nope' } }), { warn() {} })
-  let server
-  const getOrigin = () => `http://127.0.0.1:${server.address().port}`
-  const api = createApi({ service, getOrigin, admit, logger: silent })
-  server = http.createServer(api.handler)
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  try {
-    const response = await fetch(`${getOrigin()}/dsh-remote-go/api/state`, { headers: HEADER })
-    assert.equal(response.status, 500)
-    const body = await response.json()
-    assert.equal(body.ok, false)
-    assert.equal(body.error.code, 'internal')
-  } finally {
-    api.dispose()
-    await new Promise((resolve) => server.close(() => resolve(undefined)))
-    await service.shutdown()
-  }
-})
-
 // --- 4. credentials -------------------------------------------------------------------------
 
 test('credentialService reports the record API, its absence and a moved member', () => {
@@ -316,7 +234,6 @@ const PROBES = [
   'clientModuleRelease',
   'clientModuleRow',
   'clientPath',
-  'requestRejection',
   'credentialService',
   'credentialKeyGrammar',
 ]
@@ -332,7 +249,6 @@ test('probeReport names every probe and leaks neither values nor machine paths',
   }
   assert.equal(report.fiberEntry.state, 'ok')
   assert.equal(report.clientPath.detail, 'resolved')
-  assert.equal(report.requestRejection.state, 'ok')
 })
 
 test('probeReport turns every probe into absent on an empty kernel instead of throwing', () => {

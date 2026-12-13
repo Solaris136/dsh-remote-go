@@ -4,7 +4,6 @@
  * for its WebSocket. Unknown or disconnected hosts are a 404; admission and the fence still decide. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { Admission, AdmissionRequest } from '../admission.js'
 import { REMOTE_VIEW_PREFIX } from '../constants.js'
 import { createJarBook, cookieHeader } from './cookies.js'
 import { remoteAuthority } from './headers.js'
@@ -30,9 +29,6 @@ export interface RemoteProxyOptions {
   webServer: ProxyWebServer
   getOrigin: () => string | null
   resolveHost: (hostId: string) => ProxyTarget | null
-  /** DSH admission (`ctx.connection.requestRejection`): the rejection status, or undefined to proceed. Absent on
-   * kernels without the Connection service, where the same-origin fence below is the gate. */
-  admit?: (req: AdmissionRequest) => number | undefined
   /** Called once per failed upstream connection so the Host can confirm a suspected remote restart. */
   onUpstreamError?: (hostId: string) => void
   /** Milliseconds the remote may take to accept and answer; defaults to `UPSTREAM_TIMEOUT_MS`. */
@@ -57,9 +53,6 @@ export function createRemoteProxy(options: RemoteProxyOptions): RemoteProxy {
   const webServer = options.webServer
   const getOrigin = options.getOrigin
   const resolveHost = options.resolveHost
-  // Annotated because the default must answer like the real gate: a kernel may provide no Connection service at all,
-  // and a missing gate admits the request.
-  const admit: Admission = typeof options.admit === 'function' ? options.admit : () => undefined
   const onUpstreamError = options.onUpstreamError
   const upstreamTimeoutMs =
     Number.isSafeInteger(options.upstreamTimeoutMs) && options.upstreamTimeoutMs > 0
@@ -92,7 +85,6 @@ export function createRemoteProxy(options: RemoteProxyOptions): RemoteProxy {
   const runtime: ProxyRuntime = {
     disposed: () => disposed,
     logger,
-    admit,
     localOrigin,
     targetOf,
     jarFor: (hostId, target) => jars.jarFor(hostId, target),

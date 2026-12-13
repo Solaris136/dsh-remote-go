@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { discoverSshAliases, entryMatches, matchHostPattern, parseSshConfig } from '../../dist/src/ssh-config.js'
-import { resolveDestination, resolveSshAlias } from '../../dist/src/ssh-config.js'
+import { resolveDestination, resolveEffectiveDestination, resolveSshAlias } from '../../dist/src/ssh-config.js'
+import { parseSshG } from '../../dist/src/ssh-g.js'
 
 const CONFIG = `# global defaults
 ServerAliveInterval 30
@@ -72,4 +73,67 @@ test('resolveDestination keeps literal user/port and inherits global identity fi
   const entry = { patterns: ['web-*'], negated: ['web-prod'], options: {}, line: 1 }
   assert.equal(entryMatches(entry, 'web-dev'), true)
   assert.equal(entryMatches(entry, 'web-prod'), false)
+})
+
+test('parseSshG reads the effective values and accumulates identity files', () => {
+  const parsed = parseSshG(
+    [
+      'host test-host',
+      'hostname 2001:db8::1',
+      'user ubuntu',
+      'port 2222',
+      'identityfile ~/.ssh/id_ed25519',
+      'identityfile ~/.ssh/id_rsa',
+      'proxyjump none',
+      'serveraliveinterval 30',
+    ].join('\n'),
+  )
+  assert.equal(parsed.host, '2001:db8::1')
+  assert.equal(parsed.user, 'ubuntu')
+  assert.equal(parsed.port, 2222)
+  assert.deepEqual(parsed.identityFiles, ['~/.ssh/id_ed25519', '~/.ssh/id_rsa'])
+  assert.equal(parsed.proxyJump, null)
+  assert.equal(parseSshG(''), null)
+})
+
+test('resolveEffectiveDestination overlays ssh -G on the alias and falls back on failure', async () => {
+  const calls = []
+  const effective = await resolveEffectiveDestination('test-host', {
+    configText: CONFIG,
+    configPath: '/home/u/.ssh/config',
+    home: '/home/u',
+    sshG: async (destination, configPath) => {
+      calls.push([destination, configPath])
+      return [
+        'hostname 198.51.100.7',
+        'user deploy',
+        'port 2200',
+        'identityfile ~/.ssh/effective_ed25519',
+        'proxyjump jump.example',
+      ].join('\n')
+    },
+  })
+  assert.deepEqual(calls, [['test-host', '/home/u/.ssh/config']])
+  assert.equal(effective.host, '198.51.100.7')
+  assert.equal(effective.user, 'deploy')
+  assert.equal(effective.port, 2200)
+  assert.deepEqual(effective.identityFiles, ['/home/u/.ssh/effective_ed25519'])
+  assert.equal(effective.proxyJump, 'jump.example')
+  assert.equal(effective.alias, 'test-host')
+
+  const fallback = await resolveEffectiveDestination('test-host', {
+    configText: CONFIG,
+    configPath: '/home/u/.ssh/config',
+    home: '/home/u',
+    sshG: async () => null,
+  })
+  assert.equal(fallback.host, '2001:db8::1')
+  // A literal destination keeps the parser's manual behavior and never consults ssh -G.
+  const manual = await resolveEffectiveDestination('example.com', {
+    configText: CONFIG,
+    configPath: '/home/u/.ssh/config',
+    home: '/home/u',
+    sshG: async () => assert.fail('a literal destination must not consult ssh -G'),
+  })
+  assert.equal(manual.source, 'manual')
 })

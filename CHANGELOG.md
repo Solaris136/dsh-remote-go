@@ -7,6 +7,24 @@
 本文件记录用户可感知的变更，格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)，日期为 `YYYY-MM-DD`。
 
+## [0.4.0] - 2026-12-13
+
+把 DSH 0.3 已经提供的四块能力接回来，最低版本随之抬到 0.3.0-rc.1：路由鉴权、存储域、OpenSSH 有效配置与模型工具的边界。**0.2 支持移除是破坏性变更，因此主版本升到 0.4.0。**
+
+### 变更
+
+- **最低 DSH 为 0.3.0-rc.1**：`engines.dsh` 改为 `>=0.3.0-rc.1 <0.4.0`；移除 0.2 的 `ToolRegistrationOptions.when` 门控与 `connection.requestRejection` 探测，三个模型工具只走 `ctx.tools.include(source)`。
+- **鉴权统一到 DSH 路由层**：删除 `admission.ts` 与 `request-trust.ts`，API 前缀仍声明 `/health` 为 `anonymous`、其余 `required`，同源代理 `required`。Host/Origin 来源检查与浏览器会话由 Connection 在 handler 之前完成，插件不再重复裁决。
+- **持久化迁到 DSH 存储域**：`HostStore` 改为 `StateMedium` 端口；生产实现用 `ctx.storageDomain` 的单个 global 文档保存 hosts/settings，并在首次启动时一次性导入旧版 `$DSH_HOME/remote-go/{hosts,settings}.json`。删除 `atomic-json.ts`。
+- **launch token 进凭据存储**：与密码同一条记录通道（`dsh-remote-go/launch-token-h-<id>`），不再写 `secrets.json`；关闭 `saveTokens` 或删除主机会清除。
+- **SSH 有效配置用 `ssh -G`**：新增 `src/ssh-g.ts`；连接别名时优先读取本机 OpenSSH 的有效值（`Include`/`Match`/跳板机/token 展开），失败或无客户端时回退原解析器；纯解析仍负责别名发现。
+- **`remote_exec` 标为 legacy**：只保留现有只读允许列表与写模式两道门，不再扩展；需要“本地会话在远端执行工具”时，改用 DSH 0.3 的 execution-host bundle。
+
+### 修复
+
+- **旧状态不再丢**：首次打开存储域时从旧 JSON 导入主机与设置，导入失败的 `hosts.json` 仍以 `storeCorrupt` 暴露；导入成功后旧文件保留为备份。
+- **`/events` 不再依赖插件自建栅栏**：两条 SSE 通道与普通路由走同一层路由鉴权，未认证请求在内核处即被拒。
+
 ## [0.3.5] - 2026-12-13
 
 三个模型工具在 DSH 0.3 上又真的「默认隐藏」了；兼容声明从无上界收成有界区间，插件索引页也不再整篇渲染 README。
@@ -509,7 +527,9 @@
   命令模板，下载校验 SHA-256。
 - **脱敏**：诊断导出默认屏蔽 token、密码、私钥与家目录。
 
-[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.4.0
+[0.3.5]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.5
 [0.3.4]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.2

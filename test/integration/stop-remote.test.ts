@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { HostStore } from '../../dist/src/store.js'
+import { HostStore, createMemoryMedium } from '../../dist/src/store.js'
 import { RemoteGoService } from '../../dist/src/service.js'
 import { SshConnection } from '../../dist/src/ssh.js'
 
@@ -98,7 +98,7 @@ function httpGet(port, pathname) {
 }
 /** The plugin exactly as it runs locally, pointed at the simulated SSH endpoint. */
 async function startPlugin(state, dir) {
-  const store = new HostStore({ dir: path.join(dir, 'state'), logger: QUIET })
+  const store = new HostStore({ medium: createMemoryMedium(), logger: QUIET })
   const service = new RemoteGoService({
     store,
     home: path.join(dir, 'home'),

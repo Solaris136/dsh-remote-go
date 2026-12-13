@@ -2,14 +2,13 @@
 
 > Host 插件（`src/`）与 Client 插件（`client.js`）之间的唯一协议，两侧都不得依赖对方的内部实现。
 > 基地址 `/dsh-remote-go/api`（挂在本机 DSH Web 服务同源路由下）；JSON 为 `application/json; charset=utf-8`（SSE 除外）。
-> 成功 `{ "ok": true, ... }`；失败 `{ "ok": false, "error": ErrorView }`。除 `/health`、`/events` 与 `/events/logs` 外，所有请求必须带 `x-dsh-remote-go: 1`。
-> **准入**：每条请求（`/health` 除外）在进入路由前先过本机 DSH 自己的准入——`Host`/`Origin` 栅栏 + 浏览器会话认证
-> （`ctx.connection.requestRejection`），与 DSH 自带路由同一套检查；`/health` 不要求会话，但仍过 Host/Origin 栅栏。
-> DSH 0.3 起内核还在**路由层**先判一次（`webServer.register` 的 `auth`，默认 `required`）：API 前缀声明
+> 成功 `{ "ok": true, ... }`；失败 `{ "ok": false, "error": ErrorView }`。客户端仍统一带 `x-dsh-remote-go: 1` 作为显式标记，
+> 但服务端不再以它作为鉴权。
+> **准入**：所有请求先过 DSH 的**路由级鉴权**（`webServer.register` 的 `auth`，默认 `required`）。API 前缀声明
 > `auth: (request) => request.url.pathname === '/dsh-remote-go/api/health' ? 'anonymous' : 'required'`，同源代理路由
-> 保持 `required`。所以在 0.3 上未认证请求由内核先回 401，0.2 内核忽略该字段、仍走上面那条准入。
-> 内核没有该服务时（旧内核）退回本插件自己的标识头 + 同源栅栏。
-> HTTP 状态：成功 200；DSH 准入拒绝 401（会话未认证/失效）或 403（Host/Origin 不通过）；缺头或跨站 403；未知路径 404；`invalid-input` 400；请求体超过 1 MiB 413；`internal` 500；其余业务错误 409。
+> 保持 `required`；Host/Origin 来源检查与浏览器会话认证都由 Connection 在进入 handler 前完成，`anonymous` 的
+> `/health` 同样过来源检查。
+> HTTP 状态：成功 200；DSH 路由鉴权拒绝 401（会话未认证/失效）或 403（Host/Origin 不通过）；未知路径 404；`invalid-input` 400；请求体超过 1 MiB 413；`internal` 500；其余业务错误 409。
 > 401/403 由准入层直接返回、**没有** `{ok:false,error}` 信封；Client 按状态码把它们显示为「会话已失效，请刷新」
 > 与「被安全策略拒绝（Host/Origin）」且不提供重试（`retryable:false`），不再落到「插件内部错误」。
 >
@@ -46,11 +45,10 @@
 > 按 `message` 原样显示；新 Host 响应给旧 Client 时，`message` 仍是可读的英文兜底。没有
 > 新增端点，其余字段与端点不变。
 >
-> **v2.8 鉴权注记**（同一版本内的准入收紧，端点与字段仍不变）：每条请求在进入路由前先过本机 DSH
-> 自己的准入（`ctx.connection.requestRejection`：Host/Origin 栅栏 + 浏览器会话），拒绝为 **401**
-> （会话未认证/失效，写在 `ErrorView.code = invalid-input` 里，状态码区分）或 **403**（Host/Origin
-> 不通过、缺标识头、跨站）。`/events` 现在**需要浏览器会话凭据**（之前只校验 Origin）；`/health`
-> 只豁免会话、仍过 Host/Origin 栅栏；其余 JSON 路由与 `/dsh-remote-go/remote/<hostId>/` 代理路径
+> **v2.8 鉴权注记**（同一版本内的准入收紧，端点与字段仍不变）：每条请求在进入路由前先过 DSH 的
+> 路由级鉴权（Host/Origin 来源检查 + 浏览器会话），拒绝为 **401**（会话未认证/失效，写在
+> `ErrorView.code = invalid-input` 里，状态码区分）或 **403**（Host/Origin 不通过）。`/events` 需要浏览器
+> 会话凭据；`/health` 只豁免会话、仍过来源检查；其余 JSON 路由与 `/dsh-remote-go/remote/<hostId>/` 代理路径
 > （含每主机一条的 `remote.mux` 升级）走同一套准入。内核没有 Connection 服务时退回本插件原来的
 > 标识头 / 同源栅栏，行为与 v2.7 一致。
 >
@@ -81,7 +79,7 @@
 > 主机 `id` 只由 Host 签发；`/settings` 与当前值深合并；`/local-version` 只回填缺失版本且不低于 `engines.dsh`
 > 下限；`POST /downloads` 的 `destination` 限用户主目录且拒绝系统/自启动/凭据目录；同源代理改为请求头白名单 +
 > 响应头阻止列表、`Location` 只允许折回远端自身、上游 30s 超时、cookie jar 有上限（`Secure` 不入 jar）；
-> `StateView` / `HostView` 增加 `storeCorrupt`（`hosts.json` **内容**不可解析时备份为 `.corrupt-<stamp>`；读取错误不改名，成功写回后标记清除）。
+> `StateView` / `HostView` 增加 `storeCorrupt`（旧版 `hosts.json` 导入时**内容**不可解析、或存储域读取失败；成功写回后清除）。
 >
 > **v2.11 变更**：SSH 密码默认保存，并在 DSH 重启后继续复用。`POST /hosts/:id/connect` 的
 > `rememberPassword` 默认 **true**：携带的密码在 SSH 认证通过后写入 DSH 凭据存储（不是 `hosts.json`），
@@ -286,7 +284,7 @@ interface HostView {
   createdAt: string
   updatedAt: string
   /**
-   * `hosts.json` 的内容在加载时不可解析（已备份为 `hosts.json.corrupt-<stamp>`，并回落到空列表）。
+   * 旧版 `hosts.json` 的内容在导入时不可解析，或存储域读取失败；主机列表回落到空列表。
    * 与 `StateView.storeCorrupt` 同值：主机列表为空时只有状态里能看到，所以两个位置都下发；成功写回后清零。
    */
   storeCorrupt: boolean
@@ -320,7 +318,7 @@ interface SettingsView {
    */
   remoteHeartbeat: { enabled: boolean; intervalSec: number }  // intervalSec 5–600
   hostKeyPolicy: 'first-use' | 'strict'
-  saveTokens: boolean           // 默认 false（token 仅内存）
+  saveTokens: boolean           // 默认 false；为 true 时 launch token 写入 DSH 凭据存储
   language: 'auto' | 'zh' | 'en'
   logLevel: 'error' | 'warn' | 'info' | 'debug'
   bootstrap: {
@@ -352,7 +350,7 @@ interface StateView {
    * 新增主机（还没有 HostView）时由向导读这里决定是否显示「记住密码」。
    */
   passwordStorageAvailable: boolean
-  storeCorrupt: boolean         // hosts.json 内容不可解析、已备份为 .corrupt-<stamp>，主机列表为恢复后的空列表；成功写回后清除
+  storeCorrupt: boolean         // 旧版 hosts.json 导入失败或存储域读取失败，主机列表为恢复后的空列表；成功写回后清除
 }
 ```
 
@@ -524,7 +522,7 @@ client                          Host
 
 ### `GET /diagnostics/self`
 返回插件入口与 client-module 图行，用于验收/排障（`home` / `stateDir` 等机器路径与用户名同样过脱敏，
-`storeCorrupt` 表示 `hosts.json` 被隔离过）：
+`storeCorrupt` 表示旧版状态导入失败或存储域读取失败）：
 ```json
 { "ok": true, "plugin": { "id": "dsh-remote-go", "version": "0.2.0" }, "at": "…",
   "home": "C:\\Users\\<user>", "stateDir": "C:\\Users\\<user>\\.dsh\\remote-go", "storeCorrupt": false,
@@ -582,7 +580,7 @@ client                          Host
 只记住或清除这台主机的 SSH 密码，不发起连接（向导的「保存」用它，因此不连接也不会丢掉刚输入的密码）。
 请求二选一：`{ "password": "..." }` 记住；`{ "clear": true }` 忘记。响应
 `{ "ok": true, "available": true, "saved": true }`；`available: false` 表示本机没有凭据存储、什么也不会保存
-（此时 `saved` 必为 false）。空密码返回 400 `invalid-input`（字段 `password`）。密码本身不写 `hosts.json`，
+（此时 `saved` 必为 false）。空密码返回 400 `invalid-input`（字段 `password`）。密码本身不写插件文件，
 也永不出现在响应、状态帧或诊断里。
 
 ### `POST /hosts/:id/disconnect`
@@ -777,9 +775,9 @@ patch 与**当前生效值**深合并（不是与默认值合并），因此 `{ 
 
 ### `POST /local-version`
 客户端把页面里读到的本机 DSH 版本回填给 Host（只在 Host 探测失败时的兜底）：
-`{ "version": "0.2.2-rc.3" }` → `{ "ok": true, "accepted": true }`。
+`{ "version": "0.3.0-rc.1" }` → `{ "ok": true, "accepted": true }`。
 - Host 已经探测到版本时**不覆盖**，返回 `{ "ok": true, "accepted": false }`。
-- 低于 `package.json` `engines.dsh` 下限（当前 `0.2.2-rc.3`）或不是合法 semver 时，返回 **400**
+- 低于 `package.json` `engines.dsh` 下限（当前 `0.3.0-rc.1`）或不是合法 semver 时，返回 **400**
   `invalid-input`（字段 `version`），不改变现有版本。远端 npx 运行时被钉在这个版本上，不能让页面随意指定。
 
 ### `POST /active`
@@ -807,10 +805,10 @@ patch 与**当前生效值**深合并（不是与默认值合并），因此 `{ 
 ## 3. 安全约束（客户端必须遵守）
 
 1. 密码只在 `connect` / `password` 请求体里出现，不写入客户端存储，不放到 URL；Host 默认在 SSH 认证通过后写入
-   DSH 凭据存储（不写 `hosts.json`），`rememberPassword: false` 时删除已有记录。
+   DSH 凭据存储（不写插件文件），`rememberPassword: false` 时删除已有记录。
 2. `token` / 带 token 的 URL 只在内存中传递；`GET /open` 的 `url` 只交给桌面端 guest，`webUrl` 只交给同源 iframe。
    两者都只用于首次导航，客户端不得持久化、不得拼进其它请求。
-3. `saveTokens` 默认 false；为 true 时由 Host 在 `$DSH_HOME` 下以 0600 保存，客户端不接触。
+3. `saveTokens` 默认 false；为 true 时 launch token 与密码一样写入 DSH 凭据存储（`dsh-remote-go/launch-token-…`），客户端不接触。
 4. 所有 `fetch` 使用 `credentials: 'same-origin'` 并带 `x-dsh-remote-go: 1`。
 5. guest 只允许 `http://127.0.0.1:<port>`；浏览器 iframe 只允许 `/dsh-remote-go/remote/<hostId>/` 形状的
    同源路径（拒绝绝对 URL、`//`、转义与路径穿越），两端都在交给承载器前再校验一次。
@@ -819,6 +817,6 @@ patch 与**当前生效值**深合并（不是与默认值合并），因此 `{ 
    与 `/events/logs` 也只有这一道）。
 8. 跨站请求（Origin 不同或 `sec-fetch-site: cross-site`）必须被拒绝；同源代理使用同一栅栏。
 9. 代理只服务 `connected` 主机：断开后同一 URL 立即不再有上游；远端的 cookie 只存在 Host 内存里。
-10. **日志通道与状态通道共用同一套准入与 Origin/Host 栅栏**（v2.12）；日志帧里只含**已脱敏**的行：
+10. **日志通道与状态通道共用同一层 DSH 路由鉴权**（v2.12；v2.13 起插件不再自建准入层）；日志帧里只含**已脱敏**的行：
     脱敏发生在写入日志环时（`appendConnectLog`），`ConnectLogEntry` 不含 token、密码、私钥或 home 路径，
     与 `GET /state` / 诊断导出读的是同一份数据。

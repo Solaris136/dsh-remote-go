@@ -3,7 +3,6 @@
  * handshake is admitted and fenced like an HTTP request, the upstream head is filtered before the browser sees it (a
  * 101 used to be forwarded byte-for-byte, handing the remote's `Set-Cookie` to the local origin), and both directions
  * then stream untouched. */
-import http from 'node:http'
 import net from 'node:net'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -20,27 +19,17 @@ export interface UpgradeSocketTracking {
   delete: (socket: Duplex) => void
 }
 
-/** Create the upgrade handler of one proxy activation. An upgrade owns its socket, so every refusal here either answers
- * the handshake with a status and closes it (an admission rejection) or destroys it; nothing falls back to an HTTP
- * response. */
+/** Create the upgrade handler of one proxy activation. An upgrade owns its socket, so every refusal destroys it; the
+ * route's `auth` already refused unauthenticated callers before this handler ran. */
 export function createUpgradeHandler(
   rt: ProxyRuntime,
   track: UpgradeSocketTracking,
 ): (hostId: string, req: IncomingMessage, socket: Duplex, head: Buffer) => void {
   /** One exact upgrade route per host: the only WebSocket a DSH web serves is its stream mux. */
   return function handleUpgrade(hostId: string, req: IncomingMessage, socket: Duplex, head: Buffer): void {
-    const seat = admitSeat(rt, req)
+    const seat = admitSeat(rt)
     if (seat.ok === false) {
-      if (seat.admission === false) {
-        socket.destroy()
-        return
-      }
-      // An upgrade owns its socket: answer the handshake with the status, then close it.
-      socket.on('error', () => {})
-      socket.end(
-        `HTTP/1.1 ${seat.status} ${http.STATUS_CODES[seat.status] ?? 'Rejected'}\r\n` +
-          'connection: close\r\ncontent-length: 0\r\n\r\n',
-      )
+      socket.destroy()
       return
     }
     const target = rt.targetOf(hostId)

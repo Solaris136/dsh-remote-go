@@ -1,6 +1,5 @@
 /** The model-facing surface: the host list plus the entry that unlocks `remote_host_report`/`remote_exec`. The three
- * real tools sit behind one gate keyed by the calling agent — a scoped source on a 0.3 root registry, a per-step
- * `when` on an older kernel — so their schemas are only paid after a reveal. */
+ * real tools sit behind one scoped source keyed by the calling agent, so their schemas are only paid after a reveal. */
 import { reportTool, REPORT_TOOL_NAME } from './tools-report.js'
 import { execTool, EXEC_TOOL_NAME } from './tools-exec.js'
 import {
@@ -19,7 +18,6 @@ import type {
   ToolDefinition,
   ToolExecContext,
   ToolLogger,
-  ToolRegistrationOptions,
   ToolService,
   ToolSource,
   ToolsRegistry,
@@ -375,12 +373,12 @@ function registerOn(
       [REPORT_TOOL_NAME, reportTool({ service: options.service, logger })],
       [EXEC_TOOL_NAME, execTool({ service: options.service, logger, allowWrite: options.exec?.allowWrite === true })],
     ])
-    const add = (definition: ToolDefinition, when?: ToolRegistrationOptions['when']): boolean => {
+    const add = (definition: ToolDefinition): boolean => {
       try {
-        const dispose = when === undefined ? tools.register(definition) : tools.register(definition, { when })
+        const dispose = tools.register(definition)
         if (typeof dispose === 'function') disposers.push(dispose)
         // One line beside the mount logs, so a startup log says whether the tool is there at all.
-        logger.info?.(`model tool registered: ${definition.name}${when === undefined ? '' : ' (on demand)'}`)
+        logger.info?.(`model tool registered: ${definition.name}`)
         added.add(definition.name)
         return true
       } catch (error) {
@@ -389,10 +387,12 @@ function registerOn(
       }
     }
     const include = tools.include
-    if (typeof include === 'function') {
-      // A root registry (0.3.0+) selects entries per scope, so the three live in an included source and the kernel never
-      // declares them for an agent that did not ask. One call covers all three: a refusal fails closed — nothing gated is
-      // offered — rather than weakening the gate into an unconditional registration.
+    // The root registry selects entries per scope, so the three live in an included source and the kernel never declares
+    // them for an agent that did not ask. One call covers all three: a refusal fails closed — nothing gated is offered —
+    // rather than weakening the gate into an unconditional registration.
+    if (typeof include !== 'function') {
+      logger.warn?.('[dsh-remote-go] this DSH tools registry has no scoped source support; the gated tools stay hidden')
+    } else {
       try {
         const dispose = include.call(tools, revealSource(gated, reveal))
         if (typeof dispose === 'function') disposers.push(dispose)
@@ -401,10 +401,6 @@ function registerOn(
       } catch (error) {
         logger.warn?.('[dsh-remote-go] could not include the scoped tool source:', error)
       }
-    } else {
-      // A pre-0.3 root registry asks per step instead: its `when` is the same gate, so the three stay hidden all the same.
-      const onDemand = (context?: { agent?: unknown }): boolean => reveal.has(context?.agent)
-      for (const definition of gated.values()) add(definition, onDemand)
     }
     // The entry itself is never hidden: it is the only thing a fresh session sees, and how the others are found.
     add(

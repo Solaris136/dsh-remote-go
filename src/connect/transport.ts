@@ -4,7 +4,7 @@ import { errors } from '../errors.js'
 import type { HostRuntime } from '../host-runtime.js'
 import { findKnownHostEntries, parseKnownHosts } from '../known-hosts.js'
 import type { HostEntry } from '../settings.js'
-import { resolveDestination, type ResolvedDestination } from '../ssh-config.js'
+import { resolveEffectiveDestination, type ResolvedDestination } from '../ssh-config.js'
 import type { Tunnel } from '../tunnel.js'
 import { isPid } from '../util.js'
 import { noteRemoteUnreachable } from '../watchdog.js'
@@ -30,7 +30,11 @@ export function knownFingerprintsFor(material: { knownHostsText: string }, host:
 export async function resolveTargetForRuntime(ctx: Config & Transport, runtime: HostRuntime): Promise<ConnectTarget> {
   const material = await ctx.deps.loadSshMaterial({ home: ctx.userHome() })
   const entry = runtime.entry
-  const resolved = resolveDestination(entry.address, { configText: material.configText, home: ctx.userHome() })
+  const resolved = await resolveEffectiveDestination(entry.address, {
+    configText: material.configText,
+    configPath: material.configPath,
+    home: ctx.userHome(),
+  })
   const host = resolved.host || entry.address
   const port = entry.port && entry.port !== 22 ? entry.port : (resolved.port ?? 22)
   const knownFingerprints = knownFingerprintsFor(material, host, port)
@@ -41,7 +45,11 @@ export async function resolveTargetForRuntime(ctx: Config & Transport, runtime: 
     identityFiles: resolved.identityFiles ?? [],
     knownFingerprints,
     jumpHost: entry.jumpHost
-      ? resolveDestination(entry.jumpHost, { configText: material.configText, home: ctx.userHome() })
+      ? await resolveEffectiveDestination(entry.jumpHost, {
+          configText: material.configText,
+          configPath: material.configPath,
+          home: ctx.userHome(),
+        })
       : null,
     entry,
   }

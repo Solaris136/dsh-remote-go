@@ -44,7 +44,6 @@ function hostView(overrides = {}) {
 // immediately or later (`deferInject`), as a parked fiber would.
 function makeHarness(options = {}) {
   const registered = new Map()
-  const whens = new Map()
   const sources = []
   const labels = []
   const logs = []
@@ -66,28 +65,18 @@ function makeHarness(options = {}) {
     if (entry && sources.length > 0) void entry.execute({}, { agent: probe })
   }
   const tools = {
-    register(definition, registration = {}) {
+    register(definition) {
       assert.equal(registered.has(definition.name), false, `duplicate tool ${definition.name}`)
       registered.set(definition.name, definition)
-      if (typeof registration.when === 'function') whens.set(definition.name, registration.when)
+      return () => registered.delete(definition.name)
+    },
+    include(source) {
+      sources.push(source)
       return () => {
-        registered.delete(definition.name)
-        whens.delete(definition.name)
+        const index = sources.indexOf(source)
+        if (index >= 0) sources.splice(index, 1)
       }
     },
-    // A 0.3 root registry selects entries per viewing scope instead of per step. `legacy: true` models a pre-0.3
-    // kernel, which has no `include` at all: the plugin then has to fall back to its `when` condition.
-    ...(options.legacy === true
-      ? {}
-      : {
-          include(source) {
-            sources.push(source)
-            return () => {
-              const index = sources.indexOf(source)
-              if (index >= 0) sources.splice(index, 1)
-            }
-          },
-        }),
   }
   const logger = {
     info: (...args) => logs.push(['info', ...args]),
@@ -137,7 +126,6 @@ function makeHarness(options = {}) {
   const definitionOf = (name) => registered.get(name) ?? sources.map((source) => source.get(name, probe)).find(Boolean)
   return {
     registered,
-    whens,
     sources,
     labels,
     logs,
@@ -351,14 +339,17 @@ test('a composition without ctx.inject falls back to the lookup', () => {
   assert.doesNotThrow(() => throwing())
 })
 
-test('a kernel that refuses the definition costs the tool, never the plugin', () => {
+test('a kernel that refuses the entry costs the entry, never the plugin', () => {
   const warnings = []
   const ctx = {
     inject: (_names, callback) =>
       callback({
         tools: {
+          include() {
+            return () => {}
+          },
           register() {
-            throw new TypeError('tool "remote_hosts_list" must declare output { schema, render }')
+            throw new TypeError('tool "remote_tools" must declare output { schema, render }')
           },
         },
         effect: (execute) => execute(),
@@ -368,8 +359,8 @@ test('a kernel that refuses the definition costs the tool, never the plugin', ()
     service: { snapshot: () => ({ hosts: [] }) },
     logger: { warn: (...a) => warnings.push(a) },
   })
-  assert.equal(warnings.length, 4, 'each refused definition is reported, and none stops the plugin')
-  assert.ok(warnings.some((warning) => /could not register remote_hosts_list/.test(String(warning[0]))))
+  assert.equal(warnings.length, 1, 'the gated tools come from the scoped source; only the entry registers directly')
+  assert.match(String(warnings[0][0]), /could not register remote_tools/)
   assert.equal(typeof fiber, 'function')
 })
 
@@ -475,29 +466,6 @@ test('the scoped source offers the three tools only to an agent that called the 
 
   harness.dispose()
   assert.equal(harness.registered.size, 0, 'unloading removes the entry with the rest')
-})
-
-test('a pre-0.3 root registry keeps its per-step condition as the gate', async () => {
-  const harness = makeHarness({ legacy: true })
-  const agentA = { id: 'agent_a' }
-  const agentB = { id: 'agent_b' }
-  assert.equal(harness.sources.length, 0, 'that kernel has no source to include')
-  assert.deepEqual([...harness.registered.keys()], [...GATED_TOOLS, REVEAL_TOOL_NAME], 'all four are registered')
-  assert.equal(harness.whens.size, 3, 'one condition per suspended tool')
-  assert.equal(harness.whens.has(REVEAL_TOOL_NAME), false, 'the entry itself is always offered')
-  for (const name of GATED_TOOLS) {
-    assert.equal(harness.whens.get(name)({ agent: agentA }), false, `${name} is hidden before the reveal`)
-  }
-
-  const first = await harness.reveal.execute({}, { agent: agentA })
-  assert.deepEqual(first.revealed, GATED_TOOLS)
-  for (const name of GATED_TOOLS) {
-    assert.equal(harness.whens.get(name)({ agent: agentA }), true, `${name} is admitted for the revealing agent`)
-    assert.equal(harness.whens.get(name)({ agent: agentB }), false, 'another conversation stays hidden')
-  }
-
-  harness.dispose()
-  assert.equal(harness.registered.size, 0, 'unloading removes every tool with the rest')
 })
 
 test('the reveal result renders and survives a hostile value', async () => {

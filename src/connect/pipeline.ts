@@ -384,7 +384,7 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
     // The store write is an await: a disconnect may land meanwhile, and a late write must not resurrect the link.
     runtime.entry = ctx.store.getHost(runtime.id) ?? runtime.entry
     if (ctx.settings().saveTokens) {
-      await ctx.store.saveToken(runtime.id, webInfo.token)
+      await ctx.secrets?.setToken?.(runtime.id, webInfo.token)
       assertStillWanted(ctx, runtime)
     }
     gate()

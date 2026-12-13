@@ -118,10 +118,16 @@ export function measureButtons() {
     sectionGradient: sectionBackground.gradient,
     // A dialog mounts with a 160ms fade; measuring while it runs can catch opacity 0 and report a false contrast
     // failure (the desktop shell occasionally re-opened the window right before the measurement). Stability means: no
-    // animation is still running.
+    // *timed* animation is still running. Scroll-driven animations (DSH 0.3's dockkit strip fades) follow scroll position,
+    // never finish, and cannot move a color that the measurement reads.
     animations:
       typeof document.getAnimations === 'function'
-        ? document.getAnimations().filter((animation) => animation.playState === 'running').length
+        ? document
+            .getAnimations()
+            .filter(
+              (animation) =>
+                animation.playState === 'running' && (!animation.timeline || animation.timeline === document.timeline),
+            ).length
         : 0,
     buttons,
     smallText,
@@ -148,7 +154,10 @@ export async function measureStable(page, options) {
     typeof document.getAnimations === 'function'
       ? document
           .getAnimations()
-          .filter((animation) => animation.playState === 'running')
+          .filter(
+            (animation) =>
+              animation.playState === 'running' && (!animation.timeline || animation.timeline === document.timeline),
+          )
           .map((animation) => animation.animationName || animation.transitionProperty || animation.constructor.name)
       : [],
   )
