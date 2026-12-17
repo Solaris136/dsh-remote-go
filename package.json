@@ -67,10 +67,10 @@
   },
   "dependencies": {},
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "esbuild": "0.28.2",
-    "js-yaml": "^5.5.1",
+    "js-yaml": "^5.6.0",
     "prettier": "^3.10.2",
     "puppeteer-core": "^26.1.0",
     "react": "^19.3.1",
