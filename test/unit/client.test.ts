@@ -153,7 +153,7 @@ function noopActions(names) {
   return Object.fromEntries(names.split(' ').map((name) => [name, noop]))
 }
 const LIST_ACTIONS =
-  'onAdd onRefresh onOpenSettings onOpenHost onDisconnectHost onReconnectHost onRestartHost onStopRemote onViewProgress onEditHost onDeleteHost onDiagnoseHost'
+  'onAdd onRefresh onOpenSettings onOpenHost onDisconnectHost onReconnectHost onRestartHost onStopRemote onViewProgress onEditHost onDeleteHost onDiagnoseHost onOrphansHost'
 function stateWith(overrides = {}) {
   return {
     hostVersion: '0.2.2-rc.1',
@@ -322,7 +322,7 @@ function wizardView(props = {}) {
   return renderOf(C.WizardDialog, { t, mode: 'add', initialHost: null, state: stateWith(), onClose: noop, ...props })
 }
 const MANAGE_ACTIONS =
-  'onClose onAdd onRefresh onOpenSettings onOpenHost onConnectHost onDisconnectHost onReconnectHost onEditHost onDeleteHost onDiagnoseHost onAcceptFingerprint onRejectFingerprint onRetry onDiagnose'
+  'onClose onAdd onRefresh onOpenSettings onOpenHost onConnectHost onDisconnectHost onReconnectHost onEditHost onDeleteHost onDiagnoseHost onOrphansHost onAcceptFingerprint onRejectFingerprint onRetry onDiagnose'
 function manageWindowProps(overrides = {}) {
   return {
     open: true,
@@ -3574,4 +3574,151 @@ test('no rule removes the focus ring without replacing it', () => {
   // The two surfaces drawn outside `.drg-root` carry their own visible ring.
   assert.match(rowStyles(), /#drg-host-row:focus-visible\{outline:var\(--dsw-focus-ring-width,2px\)/)
   assert.match(SOURCE, /\.drg-carrier-error button:focus-visible\{outline:var\(--dsw-focus-ring-width,2px\)/)
+})
+
+test('api.listOrphans and cleanupOrphans use the per-host orphan routes and sanitize the answer', async () => {
+  const { calls, fetch } = recordingFetch((init) => {
+    if (String(init.body || '').includes('pids')) {
+      return okAnswer({ ok: true, stopped: [777], failed: [], candidates: [] })
+    }
+    return okAnswer({
+      ok: true,
+      candidates: [
+        {
+          pid: 777,
+          startedAt: '2026-11-16T00:00:00.000Z',
+          port: 38123,
+          version: '0.4.0',
+          cpuPercent: 1.5,
+          rssKb: 204800,
+          origin: null,
+          registered: false,
+          owned: true,
+        },
+      ],
+    })
+  })
+  const withFetch = loadClientPlugin({ fetch })
+  const listed = await withFetch.api.listOrphans('h_1')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].url, /\/hosts\/h_1\/orphans$/)
+  assert.equal(calls[0].init.method, 'POST')
+  assert.equal(listed.candidates[0].pid, 777)
+  const cleaned = await withFetch.api.cleanupOrphans('h_1', [777])
+  assert.match(calls[1].url, /\/hosts\/h_1\/orphans\/cleanup$/)
+  assert.deepEqual(JSON.parse(calls[1].init.body), { pids: [777] })
+  assert.deepEqual(cleaned.stopped, [777])
+  assert.deepEqual(cleaned.candidates, [])
+  const empty = loadClientPlugin({ fetch: async () => okAnswer({ ok: true }) })
+  const emptyList = await empty.api.listOrphans('h_1')
+  assert.equal(emptyList.candidates.length, 0)
+  const emptyCleanup = await empty.api.cleanupOrphans('h_1', [1])
+  assert.equal(emptyCleanup.stopped.length, 0)
+  assert.equal(emptyCleanup.failed.length, 0)
+  assert.equal(emptyCleanup.candidates.length, 0)
+})
+
+test('a connected host card offers the orphan cleanup entry but a disconnected one does not', () => {
+  const connected = listOfHosts(hostView())
+  assert.match(buttonOf(connected, 'host-orphans'), />清理孤儿实例</)
+  const disconnected = listOfHosts(hostView({ status: 'disconnected', remote: remoteOff({ localPort: null }) }))
+  assert.doesNotMatch(disconnected, /data-testid="host-orphans"/)
+  const unreachable = listOfHosts(hostView({ status: 'error', error: UNREACHABLE_ERROR }))
+  assert.match(unreachable, /data-testid="host-orphans"/)
+})
+
+const orphanHost = hostView()
+const orphanRow = {
+  pid: 777,
+  startedAt: '2026-11-16T00:00:00.000Z',
+  port: 38123,
+  version: '0.4.0',
+  cpuPercent: 2.5,
+  rssKb: 204800,
+  origin: 'launch',
+  registered: true,
+  owned: true,
+}
+function orphanModal(state) {
+  return renderOf(C.OrphanCleanupModal, {
+    t,
+    getLocaleId: () => 'zh',
+    state: {
+      host: orphanHost,
+      status: 'done',
+      candidates: [orphanRow],
+      error: null,
+      busy: false,
+      result: null,
+      actionError: null,
+      ...state,
+    },
+    onClose: noop,
+    onRetry: noop,
+    onCleanup: noop,
+  })
+}
+test('OrphanCleanupModal lists pid, start, port, version, CPU, RSS and source with an explicit cleanup button', () => {
+  const markup = orphanModal({})
+  matchesAll(markup, [
+    /data-testid="orphan-cleanup-dialog"/,
+    /data-testid="orphan-candidate"/,
+    /data-testid="orphan-checkbox-777"/,
+    /pid 777/,
+    /38123/,
+    /0\.4\.0/,
+    /2\.5%/,
+    /200\.0 MB/,
+    /插件启动/,
+    /data-testid="orphan-cleanup-submit"/,
+    /清理远端孤儿实例/,
+  ])
+  assert.match(
+    buttonTagOf(markup, 'orphan-cleanup-submit'),
+    /disabled=""/,
+    'nothing is selected until the user checks a row',
+  )
+  const withResult = orphanModal({
+    candidates: [],
+    result: { stopped: [777], failed: [{ pid: 778, reason: 'alive' }], candidates: [] },
+  })
+  matchesAll(withResult, [
+    /data-testid="orphan-cleanup-done"/,
+    /已终止 1 个孤儿实例/,
+    /data-testid="orphan-cleanup-failed"/,
+    /pid 778: alive/,
+    /data-testid="orphan-empty"/,
+  ])
+  const loading = orphanModal({ status: 'loading', candidates: [] })
+  assert.match(loading, /正在扫描远端实例/)
+  const empty = orphanModal({ candidates: [] })
+  assert.match(empty, /data-testid="orphan-empty"/)
+  const errored = orphanModal({ status: 'error', candidates: [], error: AUTH_ERROR })
+  assert.match(errored, /SSH 认证没有通过/)
+  const busy = orphanModal({ busy: true, candidates: [orphanRow] })
+  assert.match(buttonTagOf(busy, 'orphan-cleanup-submit'), /disabled=""/)
+  assert.match(orphanModal({ candidates: [orphanRow], origin: null }).toString(), /清理/)
+})
+
+test('OrphanCleanupModal renders the plugin-marker and unknown-value fallbacks', () => {
+  const marker = orphanModal({
+    candidates: [
+      {
+        pid: 9,
+        startedAt: null,
+        port: null,
+        version: null,
+        cpuPercent: 0,
+        rssKb: 512,
+        origin: null,
+        registered: false,
+        owned: true,
+      },
+    ],
+  })
+  matchesAll(marker, [/插件标记（未登记）/, /未知/, /512 KB/, /0\.0%/])
+  const reattach = orphanModal({
+    candidates: [{ ...orphanRow, pid: 10, origin: 'reattach' }],
+  })
+  assert.match(reattach, /重挂接管/)
 })

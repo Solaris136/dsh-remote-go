@@ -1,4 +1,4 @@
-# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.13）
+# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.14）
 
 > Host 插件（`src/`）与 Client 插件（`client.js`）之间的唯一协议，两侧都不得依赖对方的内部实现。
 > 基地址 `/dsh-remote-go/api`（挂在本机 DSH Web 服务同源路由下）；JSON 为 `application/json; charset=utf-8`（SSE 除外）。
@@ -62,7 +62,7 @@
 > 释放 SSH → 主机留在 `disconnected`，配置与凭据保留、不自动重连）与进度码 `stopping-remote`、错误码
 > `stop-unavailable`。它与既有的 `POST /hosts/:id/disconnect` 的区别见端点小节：`disconnect` 按存活策略收尾、
 > 不做 kill 归属校验；`stop-remote` 是显式破坏性动作，只有本连接启动或接管的那个 pid 能停，且会清掉远端
-> `run/web.json`。语义变化只在新增路由与新增 code，`HostView` / `RemoteView` 字段不变。
+> `run/web.json`（v2.14 起为 `run/instances/<pid>.json`）。语义变化只在新增路由与新增 code，`HostView` / `RemoteView` 字段不变。
 >
 > **v2.10 变更**（含独立安全审计的修正，均为向后兼容，与 2.9 的 stop-remote 同处未发布窗口）：
 > `StateView` 增加 `rev` / `instance` 与 `storeCorrupt`，`HostView` 增加 `username` / `port` 与 `storeCorrupt`。
@@ -106,8 +106,16 @@
 > 因此多出三个答案：`adopt`（放宽探测时限重试接管）、stale 场景的 `stop`（先按 `/proc` 复核身份，再杀掉重启）
 > 与 `alongside`（仅版本不一致时），请求体可带 `remember`。新增 `HostView.stalePolicy`（`ask` / `adopt` / `stop`
 > / `alongside`，默认 `ask`）记住每台主机的选择。新增错误码 `remote-dsh-stale`、`remote-ui-slow` 与进度码
-> `remote-dsh-stale`。远端 `run/web.json` 同时开始记录 launch token（不再只从共享日志末行取）。字段只增不改：
+> `remote-dsh-stale`。远端 run registry 同时开始记录 launch token（不再只从共享日志末行取；v2.14 起每个实例一条记录）。字段只增不改：
 > 旧 Client 按 `foreign` 渲染、旧 Host 没有 `stalePolicy` 时按 `ask` 处理。
+>
+> **v2.14 变更（多实例注册表与孤儿清理，#106）**：远端注册表改为每实例一条 `run/instances/<pid>.json`（原子写入，
+> 新实例不覆盖仍存活的旧记录），字段为 pid / port / token / startedAt / startTime / version / profile / dshHome /
+> launch / origin；旧 `run/web.json` 仍被读取并在下一次写入时迁移。新增 `POST /hosts/:id/orphans`（列出可安全清理的
+> 插件实例候选：pid / startedAt / port / version / cpuPercent / rssKb / origin / registered / owned）与
+> `POST /hosts/:id/orphans/cleanup`（请求 `{ "pids": [777] }`，响应 `{ ok, stopped, failed, candidates }`；服务端重新
+> 扫描并复核 `/proc` 启动时刻，当前实例、`alongside` 实例、手工实例与 pid 复用记录都不会被信号）。诊断报告新增第 11 项
+> `live-instances`（`remote-version` 之后），详情给出同 profile + `DSH_HOME` 的存活实例数与端口。字段只增不改。
 
 ## 0. 通用类型
 
@@ -517,7 +525,7 @@ client                          Host
 
 ### `GET /version`
 ```json
-{ "ok": true, "version": "0.2.0", "apiVersion": "2.13", "hostVersion": "0.2.2-rc.1" }
+{ "ok": true, "version": "0.2.0", "apiVersion": "2.14", "hostVersion": "0.2.2-rc.1" }
 ```
 
 ### `GET /diagnostics/self`
@@ -593,14 +601,14 @@ client                          Host
 关闭本连接管理的远端 DSH（管理界面卡片上的「关闭」），无请求体，同步执行：
 
 - 语义：在**同一条 SSH 会话**上停掉本连接绑定的那一个远端 web 进程（`stopRemoteWeb`：SIGTERM → 等待 →
-  SIGKILL，并删除远端 `run/web.json`）→ 关闭隧道 → 释放 SSH → 主机状态转 `disconnected`；主机配置、凭据与
+  SIGKILL，并只删除该 pid 的远端注册表记录）→ 关闭隧道 → 释放 SSH → 主机状态转 `disconnected`；主机配置、凭据与
   存活策略保留，**不触发自动重连**，之后 `POST /hosts/:id/reconnect` 会起一个全新实例（新端口、新 token）。
 - 状态机：`connected` ✅；`error` + `error.code === "remote-unreachable"` ✅（该状态保留 SSH 会话；绑定的
   pid 已经消失时只清理残留 registry 再释放连接）；其余状态（`unconfigured` / `disconnected` / `connecting` /
   `fingerprint-pending` / `conflict-pending` / 其它 `error` / `limited`）以及另一个一次性动作进行中时一律拒绝，
   HTTP **409** + `stop-unavailable`，`ErrorView.detail` 说明原因。
 - 授权（与 `restart` 同一套 `/proc` 身份证明）：pid 必须就是本连接绑定的那个；本连接必须记录过它（自己启动的，
-  或重挂接管的）；远端 `run/web.json` 必须仍命名它且 dshHome / profile 一致；`/proc/<pid>` 的 starttime、
+  或重挂接管的）；远端该 pid 的注册表记录必须仍命名它且 dshHome / profile 一致；`/proc/<pid>` 的 starttime、
   cmdline 与 `DSH_HOME` 必须仍证明是同一进程。`alongside` 保留的 pid、pid 复用、归属证明不了的一律**不 kill**
   （409 `stop-unavailable`，连接保持原样）。重挂接管的实例（`origin: "reattach"`）**不会被自动或静默停止**：
   显式关闭走本端点（关闭前按 `/proc` 复验身份）；`POST /hosts/:id/restart` 遇到它时会并入冲突提示，由用户选择
@@ -619,7 +627,7 @@ client                          Host
 本地主动重启受管远端 DSH，仅 `status === "connected"` 时可用；另有一个恢复入口：远端重挂失败后的
 `error` + `error.code === "remote-unreachable"` 状态（该状态按 §5.6 保留 SSH 会话）也可以用同一个端点重启。
 语义：在同一条 SSH 会话上停掉本连接启动的进程（run registry 里的 pid，SIGTERM → 等待 → SIGKILL）→ 重新
-`[start]`（`--port 0`，端口与 token 必变）→ 刷新远端 `run/web.json` → 关旧隧道并按新端口重建 →
+`[start]`（`--port 0`，端口与 token 必变）→ 写入/刷新远端该 pid 的 `run/instances/<pid>.json` → 关旧隧道并按新端口重建 →
 `[verifying]` → `connected`。**不重跑** `[ssh]` / `[probe]` / `[bootstrap]`，不会再次索要密码或主机指纹；
 结束后仍按原 `keepAlive` 策略。
 
@@ -754,7 +762,7 @@ content-type: application/json
 设置当前活动主机（客户端把窗口交给这台时调用）。无请求体，返回 `{ "ok": true }`。
 
 ### `POST /hosts/:id/diagnose`
-执行 10 项检查（可能需要数秒）：
+执行 11 项检查（可能需要数秒）：
 ```json
 { "ok": true, "report": { "summary": "ok",
   "checks": [{ "id": "ssh-reachable", "title": { "zh": "SSH 可达性", "en": "SSH reachability" },
@@ -766,7 +774,21 @@ content-type: application/json
 ```
 报告恒为脱敏（`redacted: true`），`logs` 是最多 40 条已脱敏的连接日志；`summary` ∈ `ok | warning | error`。
 `restarts` 是最近最多 10 次本地重启 / 远端重挂（`toPort` 是新端口，`reason`/`source` 说明重挂依据）。
-检查项顺序固定：`ssh-reachable`、`auth`、`host-key`、`tunnel`、`remote-service`、`remote-ui`、`remote-node`、`remote-version`、`model-credentials`、`desktop-guard`。
+检查项顺序固定：`ssh-reachable`、`auth`、`host-key`、`tunnel`、`remote-service`、`remote-ui`、`remote-node`、`remote-version`、`live-instances`、`model-credentials`、`desktop-guard`。`live-instances` 在 SSH 会话仍可用时只读扫描同 profile + `DSH_HOME` 的存活实例，详情给出数量与端口（超过 1 个为 `fail`）；SSH 已释放时为 `unknown`，不新建连接。
+
+### `POST /hosts/:id/orphans`
+需要一条仍连接的 SSH 会话（Host 正在执行另一个连接动作或已断开时返回 409 `stop-unavailable`）。无请求体，返回当前安全可清理的插件实例候选：
+```json
+{ "ok": true, "candidates": [{ "pid": 777, "startedAt": "2026-11-16T08:00:00.000Z", "port": 38123, "version": "0.4.0", "cpuPercent": 2.5, "rssKb": 204800, "origin": "launch", "registered": true, "owned": true }] }
+```
+只包含同 profile + `DSH_HOME`、带 `DSH_REMOTE_GO_OWNED` 标记或匹配有效注册表记录、且不属于当前连接 / `bound` / `launched` / `alongside`、也未被判定为 pid 复用的实例。`startTime` 等内核身份只留在服务端，不进入 HTTP 响应。
+
+### `POST /hosts/:id/orphans/cleanup`
+请求 `{ "pids": [777] }`（非空、最多 64 个、正整数；否则 400 `invalid-input`）。服务端先重新扫描，只对仍是候选的 pid 调 `stopRemoteWeb`，并把新扫描的 `/proc` 启动时刻作为 `expectedStartTime` 传给停止脚本复核；非候选（当前、alongside、复用记录、已消失）返回在 `failed` 中且绝不发信号。响应：
+```json
+{ "ok": true, "stopped": [777], "failed": [{ "pid": 888, "reason": "not-candidate" }], "candidates": [] }
+```
+`candidates` 是清理后的重新扫描结果；单个 pid 停止失败只记入 `failed`，不阻止其余已选候选继续处理。
 
 ### `POST /settings`
 局部更新设置：`{ "patch": Partial<SettingsView> }` → `{ "ok": true, "settings": SettingsView }`。

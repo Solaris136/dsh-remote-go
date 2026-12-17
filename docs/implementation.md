@@ -15,14 +15,14 @@ dsh-remote-go
 ├─ src/
 │  ├─ index.ts              Host 插件入口：挂 API 与同源远端代理、注册模型工具、初始化 service、探测本机版本
 │  ├─ tools.ts              模型工具注册：只读的 remote_hosts_list + 按需解锁入口 remote_tools
-│  ├─ tools-report.ts       remote_host_report：diagnose 十项体检 + 连接日志（白名单投影）
+│  ├─ tools-report.ts       remote_host_report：diagnose 十一项体检 + 连接日志（白名单投影）
 │  ├─ tools-exec.ts         remote_exec：复用活连接的远端命令（读模式允许列表、写模式配置开关）
 │  ├─ tool-shared.ts        三个工具共用的投影、脱敏与错误词汇（唯一出口）
 │  ├─ api.ts                本地 HTTP 路由（契约实现；SSE 转发给 events.ts）；鉴权由 DSH 路由层完成
 │  ├─ events.ts             两条 SSE 通道：状态订阅者、日志订阅者与游标重放、上限与心跳
 │  ├─ proxy/                浏览器半端的同源远端代理（前缀 HTTP + 每主机 WebSocket + cookie jar）
 │  ├─ service.ts            公共 facade：装配 ctx（依赖 + 可变状态）并委托给下面 6 个协作者
-│  ├─ connect/              连接管线：目标解析 → transport → probe → 托管 Node → 启动/收养（含「存活但没接管成功」的提问）→ 隧道 → 校验；本地重启与远端重挂也在这里
+│  ├─ connect/              连接管线：目标解析 → transport → probe → 托管 Node → 启动/收养（含「存活但没接管成功」的提问）→ 隧道 → 校验；本地重启、远端重挂与孤儿实例清理（orphans.ts）也在这里
 │  ├─ host-registry.ts      主机 CRUD、设置、快照、key-file 浏览与 ssh 别名发现
 │  ├─ host-lifecycle.ts     重连（快速 + 弱网慢速两段）/空闲计时器、轻量心跳与「连续三次失败」确认、一次性动作令牌、唯一 teardown 路径、shutdown
 │  ├─ connect-progress.ts   日志环、日志通道的合帧入口（150ms）、进度码与 npx 行解析
@@ -31,7 +31,7 @@ dsh-remote-go
 │  ├─ host-view.ts          每主机对客户端的只读视图（HostView 投影）
 │  ├─ runtime/              会话状态机：`events.ts`（31 个事件与只读 `EventScope`）、`rules.ts`（每事件一条 guard/apply/effects 规则表与纯辅助）、`fsm.ts`（`transition()` 引擎、`SessionState`/拒绝类型与 `writeBack`）
 │  ├─ connect-log.ts        连接日志：每次连接的重置与边界行、失败分解、环形缓冲下限、日志尾与可见状态
-│  ├─ diagnostics.ts        10 项诊断检查表（只读投影，不新建连接）
+│  ├─ diagnostics.ts        11 项诊断检查表（只读投影，不新建连接；含同 profile + DSH_HOME 的存活实例计数/端口）
 │  ├─ ssh.ts                ssh2 封装：指纹策略、认证回退、exec、forwardOut
 │  ├─ ssh-config.ts         ~/.ssh/config 解析、别名发现与 `ssh -G` 有效值合并
 │  ├─ ssh-g.ts               本机 OpenSSH `ssh -G` 的读取与解析（连接路径优先，失败回退解析器）
@@ -40,7 +40,7 @@ dsh-remote-go
 │  ├─ probe.ts              远端环境探测（单条 POSIX sh，key<TAB>value）
 │  ├─ bootstrap.ts          npx 预检：环境判定、固定命令模板、版本回读
 │  ├─ node-runtime.ts       托管 Node：engines.node 下限解析、下载校验、安装/复用
-│  ├─ remote-web/           远端 dsh web 启动/停止/收养、启动脚本与 URL 解析、重挂时的状态重读与 run registry 重写
+│  ├─ remote-web/           远端 dsh web 启动/停止/收养、启动脚本与 URL 解析、重挂时的状态重读、多实例 run registry 重写（instances.ts 扫描 `/proc` 存活实例与端口/CPU/RSS）
 │  ├─ remote-proc.ts        进程扫描、foreign DSH、探活与 token 交换、监听端口与端口归属 pid
 │  ├─ remote-path.ts        远端绝对路径校验/命名、本地文件名清洗
 │  ├─ remote-files.ts       远端路径校验、单文件/文件夹下载入口
@@ -101,7 +101,7 @@ stage/unstage 步骤；`dist/` 已被 `.gitignore` 忽略。`pnpm test` / `gate`
 3. openTransport：直接 sshFactory(buildOptions) → connect → captureFingerprint；跳板机先连跳板再 forwardOut(target 22)，通道上建第二条 ssh；onHostKey 进入 prompts.requestHostKey（strict 直接拒绝，否则挂起等 UI）。SSH 握手通过后立即结算密码存储：默认 `secrets.set`（写入凭据存储），`rememberPassword:false` 则 `secrets.remove`——放在这里而不是 connected 之后，后续自举失败也不必重输密码
 4. probeRemote：OS/Node/npm/npx/curl/磁盘/凭据/SSH 会话标记 → runtime.facts；ensureRemoteNode 按 engines.node 下限装/复用 ~/.dsh/remote-go/node/v<version>（失败即中止），applyManagedNodeFacts 写回 node/npm/npx 路径
 5. 本机版本未知则失败；planNpx 产出固定模板并绑定托管 Node 的 PATH
-6. adopt（三态）：读 run registry（dshHome/profile/pid/记录的 port+token/HTTP 探活）→ `adopted`；pid 存活但探针失败/没有 token/非回环 → `stale`，`connect/stale.js#resolveLeftoverInstance` 按主机 `stalePolicy`（默认 ask）向用户要一个答案：`adopt`（8s/15s 放宽时限重探，成功即复用）、`stop`（先 `/proc` 复核身份再停，然后启动新的）、`alongside`（仅版本不一致；保留并另起），`cancel` 以 `remote-dsh-stale` 结束；都没有才 `absent`。版本不符且属于本插件（launch）的实例仍旧先 stop 再另起；版本不符但只是重挂接管的实例现在也走同一个提问，不再静默另起。之后：清掉不可收养的残留实例（用户选过 alongside 的除外）→ resolveForeignConflict 扫描外来 DSH（stop/alongside/cancel）
+6. adopt（三态）：读全部 run registry 记录（`run/instances/*.json` 与旧 `run/web.json`，按 dshHome/profile 过滤、取最新存活条目的 pid/port/token 做 HTTP 探活）→ `adopted`；pid 存活但探针失败/没有 token/非回环 → `stale`，`connect/stale.js#resolveLeftoverInstance` 按主机 `stalePolicy`（默认 ask）向用户要一个答案：`adopt`（8s/15s 放宽时限重探，成功即复用）、`stop`（先 `/proc` 复核身份再停，然后启动新的）、`alongside`（仅版本不一致；保留并另起），`cancel` 以 `remote-dsh-stale` 结束；都没有才 `absent`。版本不符且属于本插件（launch）的实例仍旧先 stop 再另起；版本不符但只是重挂接管的实例现在也走同一个提问，不再静默另起。之后：清掉不可收养的残留实例（用户选过 alongside 的除外）→ resolveForeignConflict 扫描外来 DSH（stop/alongside/cancel）
 7. npx 预检（前台，无超时）：verifyNpxVersion 回读必须精确相等；startRemoteWeb：setsid nohup 启动，轮询 `dsh web:` 行取 pid/port/token
 8. createTunnel：本地 127.0.0.1:0 → forwardOut(远端 port)
 9. waitForRemoteUi（远端 curl）→ exchangeTokenOverTunnel（token→cookie→干净首页）
@@ -114,7 +114,7 @@ teardown（`host-lifecycle.js#teardownRuntime`）是唯一收尾路径：取消�
 ### 3.1 重启与重挂（同一份管线代码）
 - `restartHost`：仅 `connected` / `remote-unreachable` 可用；用 runtime 里已记录的 facts 重算 plan，在**同一条 SSH** 上
   **先**走 `resolveForeignConflict`（用户取消时尚未停止任何东西），**再** `stopRemoteWeb` 经授权的 pid →
-  `[start]` → `rememberLaunched` → `writeRunRegistry` → 关旧隧道、按新端口 `openTunnel` → `verifyRemoteUi` →
+  `[start]` → `rememberLaunched` → `writeRunRegistry`（写 `run/instances/<newpid>.json`，不动其他 pid 的记录）→ 关旧隧道、按新端口 `openTunnel` → `verifyRemoteUi` →
   `markConnected`。kill 授权由 `killAuthorized` 判定：registry 命名 + `runtime.launched`（只由 start 脚本结果 /
   `origin:"launch"` 的 adopt 写入）+ `/proc` starttime 一致 + cmdline/env 的 profile/home 一致，四者缺一不杀；
   `alongsidePids` 永不 kill。动作内创建的隧道由 `finally` 收尾（令牌失效则关闭并清 `remote.localPort`），
@@ -126,10 +126,11 @@ teardown（`host-lifecycle.js#teardownRuntime`）是唯一收尾路径：取消�
   被加载包的 `package.json`，证明不了就保持未知且不写进 registry。通过后 `writeRunRegistry(origin:"reattach")`、
   关旧隧道、按新端口重建、换 token、`verifyRemoteUi`、`markConnected`，并写 `runtime.restarts`（诊断导出）。
   重挂失败报 `remote-unreachable`，保留 SSH 与主机配置。
+- `listOrphans` / `cleanupOrphans`（`connect/orphans.ts`）：`scanLiveInstances` 一条 SSH 命令扫描同 profile + `DSH_HOME` 的 `/proc` 进程（starttime / CPU / RSS / `DSH_REMOTE_GO_OWNED`），逐个读取监听端口、版本与匹配的注册表记录；`classifyOrphanCandidates` 排除当前连接 / `launched` / `bound` / `alongside`、pid 复用记录与既非插件标记也非有效记录的实例。清理时重新扫描，只对仍为候选的 pid 调 `stopRemoteWeb(pid, expectedStartTime)`，停止脚本复核 `/proc/<pid>/stat` 后才会发信号并只删该 pid 的文件。
 - `stopRemoteHost`：显式关闭远端 DSH（卡片上的「关闭」），同步执行。状态机与 `restartHost` 相同（`connected` / `remote-unreachable`），
-  其余与进行中的一次性动作一律抛 `stop-unavailable`（API 409）。授权是 `closeAuthorized`：pid 必须是
+  其余与进行中的一次性动作一律抛 `stop-unavailable`（API 409）。授权是 `proveOwnership` 的 stop 形态：pid 必须是
   `runtime.remote.pid`、不在 `alongsidePids`、本连接记录过（`runtime.launched` 或 `runtime.bound`）、
-  `run/web.json` 仍命名它且 home/profile 一致、`/proc` starttime / cmdline / `DSH_HOME` 再证明一次；任一不满足
+  该 pid 的注册表记录仍命名它且 home/profile 一致、`/proc` starttime / cmdline / `DSH_HOME` 再证明一次；任一不满足
   就不 kill 并恢复原状态（`restoreStopState`，失败详情经 `logFailure` 写入连接日志）。pid 已消失时只调
   `clearRunRegistry`（新注入的 `ctx.deps.clearRegistry`，绝不按残留 pid 发信号）。成功路径复用
   `disconnectHost(..., {stopped:true})`：不再 arm 空闲停止、抑制 `keepAlive:"stop"` 的第二次 stop 信号、释放
@@ -160,7 +161,7 @@ teardown（`host-lifecycle.js#teardownRuntime`）是唯一收尾路径：取消�
 
 - 本机版本：`local-version.js#detectLocalVersion` 依次 `DSH_VERSION`/`DSH_RUNTIME_VERSION`、`clientModules.graph().release.version`、`@deepseek-ai/dsh/package.json`；目标版本恒等于本机版本。
 - `bootstrap.js#planNpx` 只产出 `npx -y @deepseek-ai/dsh@<version>` 固定模板，`verifyNpxVersion` 回读不等即 `version-mismatch`。
-- 托管 Node 版本取本机 DSH `engines.node` 下限（`node-runtime.js` 负责下载、SHA-256 校验、解压与复用）；`remote-web.js` 持有全部远端 shell 命令模板：启动脚本写 `logs/web.log` 并读 `dsh web:` 行，`run/web.json` 记录 pid/port/token/version/profile/dshHome/launch 标记。token 从同一行里按允许列表提取（含百分号转义、引号等字符时留空，接管退回到读日志末行），所以接管一个健康实例不再依赖共享日志的最后一行（#103）。
+- 托管 Node 版本取本机 DSH `engines.node` 下限（`node-runtime.js` 负责下载、SHA-256 校验、解压与复用）；`remote-web/` 持有全部远端 shell 命令模板：启动脚本写 `logs/web.log` 并读 `dsh web:` 行，随后写 `run/instances/<pid>.json`（pid/port/token/startedAt/startTime/version/profile/dshHome/launch/origin）；`registry.ts` 兼容读旧 `run/web.json` 并在下一次写入时迁移。`instances.ts` 只读扫描 `/proc` 供孤儿清理与诊断使用。token 从同一行里按允许列表提取（含百分号转义、引号等字符时留空，接管退回到读日志末行），所以接管一个健康实例不再依赖共享日志的最后一行（#103）。
 
 ## 5. 本地 HTTP API 与同源远端代理
 `api.js`：`webServer.register({ kind:'prefix', path: API_PREFIX, auth: (request) => request.url.pathname === API_HEALTH_PATH ? 'anonymous' : 'required', handler })` 挂 API 前缀，同源代理固定 `required`。鉴权、Host/Origin 来源检查与浏览器会话认证全部由 DSH 在 handler 之前完成（见 §2）；handler 只做路径匹配、SSE 分发与 JSON 错误映射。请求体上限 1 MiB，超出先回 **413**（JSON `ErrorView`）再结束，不 `req.destroy()`（否则客户端只看到 `ECONNRESET`）；错误统一 `{ ok:false, error:ErrorView }`，`invalid-input`→400、其余业务错误→409、`internal`→500，且 `ErrorView` 在 `toErrorView` 里统一脱敏并限长（审计 §A）；连接日志在 `appendConnectLog` 写入时脱敏并 `headTail` 限长（`remote-web.js` 的 `onLine` 首行就是带 token 的 launch URL，`HostView.logs` / SSE / 诊断导出读的都是这个 ring，所以 `/state` 与 `/events` 不含 token）；SSE 拆成两条通道（`events.js`）：状态通道在 `service.on('state')` / `service.on('download')` / `service.on('remote-unreachable')` 上广播完整快照（`hosts[].logs` 恒为 `[]`），连接先推一帧、15s 一次 `ping`；日志通道在 `service.on('logs')` 上按每台日志可见主机合帧（150ms），帧带 `hostId`/`attempt`/`seq` 与 `id:`，`Last-Event-ID` 可续传、不可续即 `reset` 重放尾部。两条通道各有 8 个订阅者的独立上限（第 9 个踢各自集合里最旧的）、慢消费者与超过 1 MiB 的帧直接丢弃，日志帧另有 64 KiB / 120 行/帧的上限。重启 / 关闭两个一次性动作的路由同样挂在同一 dispatcher 之后，自动继承路由 `auth`，不单独放行。路由与字段见 [api.md](api.md)；`/diagnostics/self` 额外返回 Host 入口、`engines.node` 与 client-module 图行（`home`/`stateDir` 已脱敏），用于验收/排障。下载任务由 `download-jobs.js` 管理：`POST /downloads` 启动、`/status` 轮询、`DELETE` 取消；Host 用同一条 SSH/SFTP 连接把文件或文件夹**流式写入用户选择的本地目录**，不返回二进制字节、不打包 ZIP、不在远端落盘（取消会清理由本次任务创建的文件/目录）。`destination` 由 `local-download.js#destinationPolicy` 校验：必须在用户主目录下，且不是系统 / 自启动（`Startup`、`autostart`、`systemd`、macOS `Library/LaunchAgents` 等）/ 凭据（`.ssh`、`.gnupg`）/ 登录脚本与配置（`.bashrc`、`.profile`、`.xsessionrc`、`.config`、`.local` 等）目录；**远端命名的最终路径**（`base/<远端名>`）再跑一次同一策略并拒绝受保护位置的上级目录（`assertCandidateAllowed`），拒绝时零写入。`POST /downloads` 在 `service.startRemoteDownload` 里同步校验 destination（坏路径直接 400，不创建任务、不占 job 槽）。主机 `id` 只由 `store.js#upsertHost` 签发，客户端传来的未知或畸形 id 一律换成新的 `h_*`；`POST /local-version` 只在探测失败时接受回填，且不低于 `engines.dsh` 下限。
@@ -195,7 +196,7 @@ socket 并清空 jar。
 
 首次进入时若域文档还是初始值，`state-medium.js` 会从旧版 `$DSH_HOME/remote-go/hosts.json` / `settings.json` 导入一次并写回域；导入后旧文件保持原样，不再读取。旧 `hosts.json` 内容不是 JSON 时 `HostStore.corrupt` 置位（`HostView.storeCorrupt` / `StateView.storeCorrupt` / `/diagnostics/self`），主机列表回落为空，成功写回后清除。`saveSettings` 与**当前值**深合并（不是与默认值），`HostStore` 不再接触文件。
 
-密码与 launch token 都写 DSH 凭据存储，记录键必须是 `<owner>/<id>`（`dsh-remote-go/ssh-password-h-<id>` 与 `dsh-remote-go/launch-token-h-<id>`，两段都只能是小写字母/数字/连字符）。`saveTokens` 关闭时会删除已保存的 token；删除主机时密码与 token 一起删除。远端 `~/.dsh/remote-go/` 仍是 `logs/web.log`、`run/web.json`、`node/`、`downloads/`；远端 DSH 自己的数据始终在 `~/.dsh`，本插件不写它的插件、配置或凭据。
+密码与 launch token 都写 DSH 凭据存储，记录键必须是 `<owner>/<id>`（`dsh-remote-go/ssh-password-h-<id>` 与 `dsh-remote-go/launch-token-h-<id>`，两段都只能是小写字母/数字/连字符）。`saveTokens` 关闭时会删除已保存的 token；删除主机时密码与 token 一起删除。远端 `~/.dsh/remote-go/` 仍是 `logs/web.log`、`run/instances/<pid>.json`（旧 `run/web.json` 只读兼容并迁移）、`node/`、`downloads/`；远端 DSH 自己的数据始终在 `~/.dsh`，本插件不写它的插件、配置或凭据。
 
 ## 7. Client 半端
 `client.js` 是**单文件、无构建**的浏览器插件：`window.__ModuleLoader__.load({ id, factory(require) })`，只 `require('react')`。
@@ -219,6 +220,7 @@ socket 并清空 jar。
   `ConnectLog` 都来自同一份 `HostView`，重启时标题换成「正在重启「{name}」的远端 DSH…」。密码认证的「重连」
   先弹密码框，提交后再切到连接窗口；动作结束（`connected` / `error`）后窗口回到主机清单，关窗只清
   `connectHostId`、不中断链路。
+- 主机卡片新增「清理孤儿实例」（`host-orphans`）入口：点击后由 `actions.runOrphans` 调 `POST /hosts/:id/orphans` 打开 `OrphanCleanupModal`（`client/src/orphans.ts`，`data-testid="orphan-cleanup-dialog"`），逐条显示 pid/启动时间/端口/版本/CPU/RSS/来源，勾选后由 `actions.cleanupOrphans` 调 `POST /hosts/:id/orphans/cleanup`；成功后更新候选列表并 toast 结果。只有已连接或 `remote-unreachable` 的卡片显示该入口。
 - 意图：`panelStore.requestIntent({ kind:'open'|'disconnect'|'manage'|'local' })` 与 `wizardStore.open({ mode, host })` 都由浮层宿主消费；`open` 走 `openHost`（未连接先连，清单留着看进度），`disconnect` 断开并释放窗口、Host 确认后交回本地，`manage` 开清单，`local` 隐藏远端窗口并清 Host 侧 active。意图订阅在挂载时建立，回调读不到最新窗口状态，「窗口在哪台」的收尾一律走 ref 或 `setState(fn)`。
 - 安全不变量（测试读源码断言）：客户端自己不开任何窗口——唯一的新窗口调用点是能力桥的 `openExternalUrl`，只接受 http(s) 且先经 `externalUrlOf` 收窄；桌面路径不渲染 iframe；浏览器 iframe 只接受 `/dsh-remote-go/remote/<hostId>/` 形状的同源路径（无绝对 URL、`//`、反斜杠或 `..`）；token/URL 不写 localStorage；桌面只用回环 URL。文件内分区（`//#region`）：常量 → i18n 字典/助手 → 工具 → 错误视图 → API → 图标/原语 → 主机列表 → 连接窗口（进度 + 连接日志）/远端窗口 → 主机条 → 远端下载桥（`mountGuestTools`）→ 能力桥（`externalUrlOf` / `openExternalUrl` / `mountCapabilityBridge` / `mountGuestStorage`）→ 载体池（桌面 guest + 浏览器 frame 两个后端）→ 密钥选择器 → 添加/编辑主机 → 诊断 → 设置 → 密码/冲突 → toast → 浮层宿主（`PluginOverlay`，含可拖动下载卡）→ 样式 → 注册。
 
@@ -228,11 +230,11 @@ socket 并清空 jar。
 | 纯函数 | `util/version/ssh-config/ssh-g/known-hosts/redact/settings/local-version/probe/remote-files/local-download` | 解析、比较、指纹、脱敏（表驱动：端口不算密码、裸 `token=`、`x-*-token`）、校验、远端路径、本机落盘与重名改名、下载目标目录策略（home / 系统 / 自启动 / 凭据） |
 | 运行时 | `node-runtime/bootstrap/remote-web/remote-proc/tunnel/ssh` | 托管 Node、npx 判定与命令模板、启动/收养、URL/token 握手、隧道、认证与指纹 |
 | 同源代理 | `remote-proxy` | 视图路径解析、cookie jar（路径与过期、按 remote authority 重置、64 条上限、`Secure` 不入 jar）、Host/Origin 栅栏、准入拒绝（HTTP 与升级）、请求头白名单（表驱动）、响应头阻止列表（表驱动）、`Location` 折回与绝对地址丢弃、HTTP 转发、升级转发、上游无响应 30s 超时（HTTP 与握手） |
-| 服务 | `service/api/store/secrets/password/key-files/host-key/download-jobs/remote-restart/stop-remote` | 连接管线、指纹确认、冲突、重连/存活、重启状态机、关闭远端（状态机 + 归属授权 + registry 清理 + `keepAlive:"stop"` 不重复信号）、kill 授权与 `/proc` 身份校验、重挂后重启冲突、心跳确认、端口重解析与重挂、监听器重建（localProbe/先建后关/viewRev/退避/teardown 等待）、诊断、路由 `auth` 声明（API 前缀的 `/health` 例外）、SSE 通道 8 个客户端上限、`ErrorView` 脱敏与限长、状态码映射（400/409/413/500）、畸形 id 与越界 keyfile 的 400、存储域导入与损坏回退、设置深合并、token 落库、主机 id 签发、下载任务、密码默认保存 / 重启后恢复 / 取消勾选与删主机时清除 |
+| 服务 | `service/api/store/secrets/password/key-files/host-key/download-jobs/remote-restart/stop-remote/orphans` | 连接管线、指纹确认、冲突、重连/存活、重启状态机、关闭远端（状态机 + 归属授权 + registry 清理 + `keepAlive:"stop"` 不重复信号）、孤儿扫描/清理（/proc 身份与 expectedStartTime 复核）、kill 授权与 `/proc` 身份校验、重挂后重启冲突、心跳确认、端口重解析与重挂、监听器重建（localProbe/先建后关/viewRev/退避/teardown 等待）、诊断、路由 `auth` 声明（API 前缀的 `/health` 例外）、SSE 通道 8 个客户端上限、`ErrorView` 脱敏与限长、状态码映射（400/409/413/500）、畸形 id 与越界 keyfile 的 400、存储域导入与损坏回退、设置深合并、token 落库、主机 id 签发、下载任务、密码默认保存 / 重启后恢复 / 取消勾选与删主机时清除 |
 | 浏览器 | `client.test.js` / `guards.test.js`（client-styles、client-compat） | 模块格式、slot 注册、双语对齐、安全不变量、两种载体、关键组件、重启/关闭按钮与 viewRev 重导航、CSS 卫生 |
 | 模拟远端 | `test/integration/sim.test.js` + `e2e/sim` | 真实 SSH 端点、探针、forwardOut、认证/隧道守卫；远端 stop 真正关闭监听器与 token |
 | 重启/重挂端到端 | `test/integration/remote-restart.test.js` | 真实 SSH + 真实隧道：本地重启换端口、远端自重启（stale registry）被重挂并刷新注册表；监听器重建与重挂后重启冲突在单测覆盖（含三种 keepAlive 的 disconnect 窗口与 removeHost/shutdown） |
-| 关闭/重连端到端 | `test/integration/stop-remote.test.js` | 真实 SSH + 真实隧道：关闭停掉绑定的 pid、远端不再应答、`run/web.json` 清空，重连起新端口/新 token 且不弹冲突 |
+| 关闭/重连端到端 | `test/integration/stop-remote.test.js` | 真实 SSH + 真实隧道：关闭停掉绑定的 pid、远端不再应答、`run/instances/<pid>.json` 清空，重连起新端口/新 token 且不弹冲突 |
 | 按钮真实浏览器 | `test/integration/stop-remote.browser.test.js` | 真实 Chromium：卡片按钮 → 确认框（取消不请求）→ POST → `stopping-remote` 禁用态与进度文案 → 断线卡片可重连 |
 | 模型工具 | `tools.ts` / `tools-report.ts` / `tools-exec.ts` | `tools.test.ts`：注册/注销与输出契约、白名单投影（塞入带 password/token/fingerprint/`~/.ssh` 路径的假 host 断言不外泄）、`includeDisconnected` 过滤与计数、投影多一个字段即失败（planted regression）、服务异常转结构化错误、内核拒装不影响插件激活、scoped source 按 agent 生效；`tools-report.test.ts`：体检投影、指纹/私钥路径抹除、缺方法与未知主机降级、日志条数上限；`tools-exec.test.ts`：只读允许列表与全部拒绝形状、写模式两道开关、输出截断与脱敏、超时是结果字段 |
 | 代理端到端 | `test/integration/remote-proxy.test.js` | 隔离 `dsh web` 实例 → 同源代理 → 真实首页 / 插件资源 / WebSocket 升级 |
@@ -254,6 +256,6 @@ socket 并清空 jar。
 - 浏览器承载只走 `proxy/`：不代理任意 URL、不读远端 `~/.dsh`、不把远端 cookie 交给浏览器；新增可代理路径必须先落在 `REMOTE_VIEW_PREFIX` 下，并继续要求主机 `connected`。
 - 新增可替换外部依赖从 `ServiceOptions` 注入（不要在 `service.js` 里直接 `new`）；新增 runtime 字段先改 `host-runtime.js`，新增对外字段先改 `host-view.js`，不要在管线里临时拼形状。
 - 新增设置项同时更新 `settings.js` 的默认值/清洗、`docs/api.md` 的 SettingsView 与 `docs/design.md` 的界面说明；日志 `#log(runtime, level, …)` 的 `level` 是真实级别，信息性 trace 用 `debug`，不要用 `info` 刷屏。
-- 重启 / 重挂必须复用已建立的 SSH 会话（不重跑 `[ssh]` / `[probe]` / `[bootstrap]`），只能停止 run registry 指向的本连接 pid；任何拿不准归属的进程都交给 `resolveForeignConflict`，不要用命令行模式匹配去 kill。远端端口是随机的，任何「换端口」路径都必须一起换隧道与 token，并把 `run/web.json` 刷新成真实值。
-- 远端 `~/.dsh` 是远端用户自己的数据：本插件的任何代码都不应读写它（版本探测、启动/停止、日志与 run registry 除外），新增功能先确认不越过这条线。
+- 重启 / 重挂必须复用已建立的 SSH 会话（不重跑 `[ssh]` / `[probe]` / `[bootstrap]`），只能停止 run registry 指向的本连接 pid；任何拿不准归属的进程都交给 `resolveForeignConflict`，不要用命令行模式匹配去 kill。远端端口是随机的，任何「换端口」路径都必须一起换隧道与 token，并把该 pid 的 `run/instances/<pid>.json` 刷新成真实值，不覆盖其他 pid 的记录。孤儿清理同样不得只信 pid：必须重扫 `/proc` 身份与 `expectedStartTime`，并排除当前/alongside/pid 复用记录。
+- 远端 `~/.dsh` 是远端用户自己的数据：本插件的任何代码都不应读写它（版本探测、启动/停止、日志、run registry 与显式孤儿清理扫描/终止插件实例除外），新增功能先确认不越过这条线。
 - 新增模型工具或改它的返回字段：先在 `tool-shared.ts` 的共用投影/脱敏出口上改，再改该工具模块的字段白名单与 `output.schema`（`additionalProperties: false`，多一个字段就必须声明；只能用内核支持的 schema 子集 `type/oneOf/properties/required/additionalProperties/items/enum/const`，数值边界写在 `description` 里并由代码夹取），同时补 `test/unit/tools*.test.ts`。**只有 `remote_exec` 可以写远端**，它必须同时保留配置开关与 `confirm`，且不挂 `tools/pre-execute` 的 ask（`approval.policy='never'` 的会话会确定性拒绝）；`parameters` 里不要出现密码 / 私钥内容 / token。

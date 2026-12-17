@@ -17,7 +17,7 @@
 2. 点「连接」：连接窗口上半是分阶段进度，下半是连接日志。首次连接在窗口里确认主机指纹（可「接受并记住」）。
 3. 日志里应依次出现：SSH 目标与指纹 → 探测结果 → 托管 Node 下载/复用 → `npx` 预检回读版本 → 远端 DSH 启动（pid/port）→ 隧道两端端口 → 界面校验；随后自动闭合并接管整窗。
 4. 点主机条里的「本地」可随时切回；SSH 与远端任务不受影响（按存活策略）。
-5. 只读排障：远端 `~/.dsh/remote-go/logs/web.log` 是远端 `dsh web` 的 stdout/stderr；`run/web.json` 只记录 pid/port/version/profile/dshHome。
+5. 只读排障：远端 `~/.dsh/remote-go/logs/web.log` 是远端 `dsh web` 的 stdout/stderr；`run/instances/<pid>.json` 每个实例一条，记录 pid/port/token/startedAt/startTime/version/profile/dshHome/launch/origin（旧 `run/web.json` 仍兼容读取并在下一次写入时迁移）。
 
 ## 已知坑
 

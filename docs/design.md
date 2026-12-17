@@ -40,7 +40,7 @@
 - 状态点即可用性：**已连接是绿色发光点**（点它就能切过去）；未连接 / 断线是灰点；连接中、待确认指纹、冲突、失败各有自己的颜色。
 - 点「本地」回本地页面；在本地页面点某台主机切到那台（未连接时先浮出主机清单、在那里连接，连上自动接管）；每台主机的「打开」与它等价。远端页面里的行没有其他主机项，只能回本地后再切。
 - 已连接主机行右侧有「断开」，**鼠标移到该行才显示**：断开这台（并释放它的窗口），不会切过去。断的是当前这台，窗口回本地、主机条也回「本地」；断的是别的热窗口，主机条不动。
-- 「添加主机」与「管理界面」都是浮窗（`shell.overlay`）：浮在当前页面之上，远端开着时背景仍是远端，关掉回原来那一页。管理清单里是编辑 / 诊断 / 删除 / 重连，已连接的卡片另有「重启」与「关闭」（见 §5.5、§5.7）；正在连接的那台**也留在清单里**：卡片直接给出阶段与进度，点卡片任意位置或「查看进度」都能重新打开它的连接窗口（§4.4），所以关掉连接窗口不会让进度和日志无处可看。重启与显式「关闭」同样是 `connecting`，卡片保留以便随时看到动作状态（§5.5、§5.7）。连接中禁用编辑/删除；删除一台 `connecting` 的主机需要二次确认（会中断连接）。密码与远端冲突按需弹窗。
+- 「添加主机」与「管理界面」都是浮窗（`shell.overlay`）：浮在当前页面之上，远端开着时背景仍是远端，关掉回原来那一页。管理清单里是编辑 / 诊断 / 删除 / 重连，已连接的卡片另有「重启」「关闭」与「清理孤儿实例」（见 §5.5、§5.7、§6.3）；正在连接的那台**也留在清单里**：卡片直接给出阶段与进度，点卡片任意位置或「查看进度」都能重新打开它的连接窗口（§4.4），所以关掉连接窗口不会让进度和日志无处可看。重启与显式「关闭」同样是 `connecting`，卡片保留以便随时看到动作状态（§5.5、§5.7）。连接中禁用编辑/删除；删除一台 `connecting` 的主机需要二次确认（会中断连接）。密码与远端冲突按需弹窗。
 - 卡片还会显示 Host 的 `warning`（如手工实例并存）与 `versionParity`（远端版本与本机不一致 / 无法确认）。这些提示同时出现在连接窗口里，不只在诊断抽屉里。
 - 状态流断开时，主机清单页脚显示「实时连接已断开，正在轮询」与「重新连接」按钮；Client 在轮询期间继续补下载任务状态（§4.7）。
 - 所有对话框共用一层「模态栈」：一个 document 级 Escape 监听只交给栈顶，栈顶才能 `aria-modal`，下层 `inert`；唯一例外是**栈顶对话框渲染在某一层内部**（「关闭」确认在管理窗口里）：那一层不置 `inert`，否则嵌套的确认框连自己都收不到点击，只由栈顶自己的遮罩挡住下层。打开时焦点进入对话框（破坏性确认落在「取消」上）、Tab 在内部循环、关闭后焦点回到触发元素，并在最上层打开期间锁住页面滚动。动作进行中的对话框不可关闭：Escape、遮罩、头部 × 与底部按钮一律忽略（× 同时 disabled），避免请求还在跑而界面已经消失。
@@ -110,7 +110,7 @@
 - 本地重启远端（§5.5）、主机卡片上的「重连」与远端自重启的**重挂**（§5.6）复用同一套阶段、日志与失败说明：状态是 `connecting`、重启时进度码是 `restarting-remote`（标题也换成「正在重启「{name}」的远端 DSH…」而不是「正在连接」），所以不会出现「连接断开」的错误卡片；失败走 `logFailure` 的多行解释（阶段、错误码、原因、建议、脱敏细节）。成功后方才回到 `connected` 并让承载方重新导航。重启 / 重连结束时窗口回到主机清单，日志留在本次窗口里可见。
 
 ### 4.5 诊断与设置
-- 诊断抽屉：10 项固定检查（SSH 可达性、认证、主机指纹、隧道、远端服务、远端界面、远端 Node、版本、模型凭据、桌面守卫），支持复制脱敏报告。
+- 诊断抽屉：11 项固定检查（SSH 可达性、认证、主机指纹、隧道、远端服务、远端界面、远端 Node、版本、远端 DSH 存活实例、模型凭据、桌面守卫），支持复制脱敏报告；`live-instances` 只在 SSH 会话仍可用时只读扫描同 profile + `DSH_HOME` 的实例数与端口，超过 1 个会提示。
 - 设置弹窗：管理清单右上角的齿轮打开，含 SSH 默认值、自动重连、指纹策略、保存令牌开关、界面语言、日志级别、远端 `profile`。
 - 密码按需弹窗；指纹确认与远端冲突各有 120s 超时兜底（超时分别按拒绝 / 取消处理）。
 
@@ -171,7 +171,7 @@
 
 - **默认全部隐藏，只留一个入口**：三个真工具的可见性由**按 agent 求值的门控**决定。DSH 0.3.0 的根注册表提供 `ctx.tools.include(source)`：内核**每次查询**都带着查看方 agent 调 `get` / `getAll`，未解锁时返回空，于是三个工具既不进声明、也解析不到定义（判 `UNKNOWN_TOOL`），所以没解锁的会话不为 schema 付任何上下文。`include` 不可用或被根注册表拒绝时**失败关闭**：只留入口，三个工具一个都不广告，不会退化成无条件注册。`remote_tools` 不带条件：它是唯一默认可见的东西，也是三个工具的发现入口；调用它把**当前 agent** 记进 `WeakSet`，并记下它的 Session id（内核若用另一个对象代表同一会话也能命中），解锁因此是**按 agent** 的（正常的「一个会话一个 agent」下等价于按会话；同一个窗口里新建的子代理仍看不到），并在**下一步**生效。解锁状态只活在进程内，插件重载即回收。
 - `remote_hosts_list`（只读）：参数只有 `includeDisconnected`（默认 true）；返回 `{ ok, hosts, count, connected, truncated? }`（最多 500 行，超出时 `truncated` 为 true），每行 `id` / 名字 / 状态 / 是否已连接 / 地址 / 可能存在的 SSH 用户 / 端口 / 最近一次失败 / 当前进度码 / 远端 DSH 版本。用户与端口是接口事实、不是秘密（`host-view.ts` 明确写了）；没有它们，模型能看见主机却说不清在说哪一条连接，也没法把「这台」和体检结果对上。声明 `isConcurrencySafe`；**不声明 `timeoutMs`**——只有一次本地快照读取加同步投影。
-- `remote_host_report`（只读）：参数 `id` / `parts`（`checks` / `logs`，默认两者）/ `limit`（日志条数 1–60，默认 40）。`checks` 来自 `diagnose()` 的十项体检（SSH 可达、认证、主机指纹、隧道、远端服务、远端界面、远端 Node、版本、模型凭据、桌面守卫），`logs` 来自 `logView()` 环形缓冲的尾部。`diagnose()` 的 detail 会把运行时指纹**原文**拼进去（`diagnostics.ts`），所以它的每个字符串都走与清单同一条 `safeText` 出口；体检不新建连接，因此同样并发安全、不声明 `timeoutMs`。
+- `remote_host_report`（只读）：参数 `id` / `parts`（`checks` / `logs`，默认两者）/ `limit`（日志条数 1–60，默认 40）。`checks` 来自 `diagnose()` 的十一项体检（SSH 可达、认证、主机指纹、隧道、远端服务、远端界面、远端 Node、版本、远端 DSH 存活实例、模型凭据、桌面守卫），`logs` 来自 `logView()` 环形缓冲的尾部。`diagnose()` 的 detail 会把运行时指纹**原文**拼进去（`diagnostics.ts`），所以它的每个字符串都走与清单同一条 `safeText` 出口；体检不新建连接，因此同样并发安全、不声明 `timeoutMs`。
 - `remote_exec`（受控写入口）：参数 `id` / `command` / `mode`（`read` 默认、`write`）/ `confirm` / `timeoutMs`（默认 20s，上限 120s）/ `maxBytes`（每流默认 32KB）。它**复用主机条已经认证好的 SSH 会话**（`runtime.ssh.exec`），从不自己拨号、不认证、不读 known_hosts；主机没连上直接拒绝。`read` 模式把命令按 `;` / `&&` / `||` / `|` 切段，要求每段首个 token 落在只读程序允许列表里（`ls` / `cat` / `tail` / `grep` / `ps` / `df`…，`systemctl` 只认查询子命令，`journalctl` 拒绝 `--vacuum` 之类），并拒绝重定向、`$( )`、反引号与行内赋值——这是**收窄**，不是沙箱，真正的边界是「只有已连接的主机」。`write` 模式要两个人类开关同时成立：插件配置 `exec.allowWrite === true` 与调用参数 `confirm: true`。远端输出按不可信数据走完 strip-ANSI → `redactText` → 指纹/私钥路径抹除 → `maxBytes` 截断；超时是**结果字段**（`timedOut`）而不是异常。
 - **白名单投影**：字段按名字挑（不 spread 配置或 HostView），再过 `redactText` 并按字段限长；**在 `redactText` 之外再抹掉两类只有主机才有的标识**：整段 `SHA256:<base64>` 指纹（大小写都认，连算法前缀一起去掉）与密钥文件路径（`.ssh` 必须是完整路径段，`.pem` / `.key` / `.ppk` 结尾或 `id_*` 命名的密钥文件也算）。三个工具共用 `tool-shared.ts` 这一条出口，`output.schema` 都是 `additionalProperties: false`，投影里多一个未声明字段会让调用失败而不是漏出去。**匹配一律线性**且先按字段上限切输入再跑正则：`address` 上游没有长度上限，而投影是同步的。
 - **可选服务**：`tools` 不写进 `inject`；注册**总是**走 `ctx.inject(['tools'], …)`，由 cordis 在服务缺失时 park 该子 fiber、服务出现**或被替换**时重新 apply；`ctx.inject` 返回的是 **fiber 而不是 disposer**，卸载时对它调用 `dispose()`。老内核没有 `ctx.inject` 时退回 `ctx.get('tools')`。定义被内核拒绝只记一条 warn，不影响其余工具，也不影响插件激活。
@@ -201,7 +201,7 @@ connect(id)：解析目标 address → ~/.ssh/config 别名 → host/user/port/i
   ├─ [ssh]     ssh2 连接（指纹策略见 §5.3；跳板机先连跳板再 forwardOut 到目标 22）
   ├─ [probe]   远端探测：OS / Node / npm / npx / curl / 磁盘 / 凭据 / SSH 会话标记
   ├─ [bootstrap] 托管 Node：按本机 DSH engines.node 下限安装/复用 ~/.dsh/remote-go/node/v<version>
-  ├─ [start]   收养上次留下的远端 web（run registry 的 dshHome/profile 匹配 + pid 存活 + 记录里的 URL/token + HTTP 可达）；未收养时：**同一个实例活着但没被证明可用**（探测超时、没有 token、地址非回环、版本不一致）→ 暂停为 conflict-pending，让用户在「接管（放宽时限重试）/ 杀掉并重启 / 取消」里选（版本不一致时是「杀掉 / 保留另起 / 取消」）；确实没有实例时才扫描同一 ~/.dsh 下其他 DSH 进程，命中则暂停为 conflict-pending
+  ├─ [start]   收养上次留下的远端 web（扫描 `run/instances/<pid>.json` 的多条记录，取 dshHome/profile 匹配且最新的存活记录 + 记录里的 URL/token + HTTP 可达）；未收养时：**同一个实例活着但没被证明可用**（探测超时、没有 token、地址非回环、版本不一致）→ 暂停为 conflict-pending，让用户在「接管（放宽时限重试）/ 杀掉并重启 / 取消」里选（版本不一致时是「杀掉 / 保留另起 / 取消」）；确实没有实例时才扫描同一 ~/.dsh 下其他 DSH 进程，命中则暂停为 conflict-pending
   ├─ [bootstrap] npx 预检：npx -y @deepseek-ai/dsh@<本机版本> --version，回读必须相等（收养成功则跳过）
   ├─ [start]   启动：env DSH_HOME=~/.dsh PATH=<managed node bin> npx ... --profile <profile> --no-open --port 0
   ├─ [tunnel]  net.Server(127.0.0.1:0) → 每连接 ssh.forwardOut(127.0.0.1:remotePort)
@@ -263,7 +263,7 @@ restart(id)（同一条 SSH 会话）
   │   不满足就不 kill；只要这个 pid 仍存活且不是用户选过的 alongside，就把「本连接无法停止的实例」
   │   一并交给冲突流程（stop / alongside / cancel），**绝不静默起第二个实例**
   ├─ [start]  用已记录的 facts/plan 重新 npx 启动（`--port 0` → 新端口、新 token），记录新 pid 身份
-  ├─ 刷新 run/web.json（新 pid/port/version/profile/dshHome/launch；origin 标为 launch）
+  ├─ 写入 run/instances/<new-pid>.json（pid/port/token/startedAt/startTime/version/profile/dshHome/launch；origin 标为 launch；不覆盖其他 pid 的记录）
   ├─ 关旧隧道 → [tunnel] 按新端口重建 → [verifying] 重新 token → cookie 种入
   └─ connected：`remote.viewRev` +1，承载方（guest / iframe）重新导航到新的 `GET /hosts/:id/open`
 ```
@@ -276,7 +276,7 @@ restart(id)（同一条 SSH 会话）
 冲突扫描自身的失败也不允许 fail-open：`knownProcess` 在扫描失败分支**之前**合并，扫描失败但仍有已知存活实例时照常弹冲突；只有扫描失败且没有任何已知实例时才继续（旧行为）。另外，`stopWeb` 返回 `ok:false`（停止未确认）时不 `[start]`：保留原连接与隧道、在主机卡片给出 warning，用户可重试或先断开。`stopWeb` 返回后（以及 `resumeConnected` 内部）都会重新确认动作令牌与链路仍然有效（`desired === "connected"`、SSH 仍在、隧道仍在）：disconnect / removeHost / SSH close 正好发生在停止在途时，迟到的重启动作不会把状态写回 `connected`，也不会重新启动心跳。
 
 ### 5.6 远端自重启：心跳、确认与重挂
-远端 DSH 可能自己重启（插件市场更新、supervisor、远端重启），而启动命令固定 `--port 0`，所以**重启后端口一定变化**，且市场发起的重启不会写插件的 `run/web.json`。处理分三层：
+远端 DSH 可能自己重启（插件市场更新、supervisor、远端重启），而启动命令固定 `--port 0`，所以**重启后端口一定变化**，且市场发起的重启不会写插件的 run registry。处理分三层：
 
 1. **故障上报**：同源代理或隧道的 `ECONNREFUSED` / `ECONNRESET` 只上报一次 `remote-unreachable` 疑似事件（SSE 同名事件带 `phase: suspected`），由探活确认，不把一次请求失败当成进程重启。同一类上报在 recovered 后有 15s 冷却窗口，避免「隧道坏、远端健康」时反复抖动。
 2. **轻量心跳**：连接成功后每 `remoteHeartbeat.intervalSec`（默认 30s，可在设置里关闭并即时生效）用 `remoteHttpStatus` 探一次远端端口。只有**连续三次**探活失败才判定远端不可用；三次之间只要有一次成功就清零。疑似事件触发的确认同样要三次探活，间隔约 2.5–3.5s（`REMOTE_UNREACHABLE_CONFIRM_DELAY_MS` / `REMOTE_UNREACHABLE_RECHECK_DELAY_MS`）。判定次数与间隔按弱网取值：慢链路上一次探活超时很常见，而真重启仍会在第一次失败后的数秒内被确认并开始重挂。若远端健康但页面请求失败（典型是隧道坏了），恢复阶段先**问本地监听器**：能应答（任何 HTTP 状态都算）就保持不动；本地不应答才重建监听器（同一远端端口、token 不变），而不是把远端判成重启。重建是**先建新 listener、再关旧的**（避免无监听窗口），失败时保留旧 listener 并按 30s→120s 退避，不会因单个 `forwardOut` 失败或坏 listener 反复重建。
@@ -291,12 +291,12 @@ restart(id)（同一条 SSH 会话）
    token 为空 → 明确失败（真实 DSH 对 `/?token=` 与无 cookie 请求都回 401），绝不假装成功
    版本：cmdline 的 `@deepseek-ai/dsh@<ver>`，或 argv 指向的 `node_modules/@deepseek-ai/dsh/package.json`；
         证明不了就保持未知，不把本机版本写进 registry「洗白」
-   校验通过 → 刷新 run/web.json（origin=reattach）→ 关旧隧道 → 按新端口重建 → 重新 token → [verifying]
+   校验通过 → 写入 run/instances/<pid>.json（origin=reattach）→ 关旧隧道 → 按新端口重建 → 重新 token → [verifying]
              → connected；写连接日志（重挂原因）与诊断 `restarts`；`remote.viewRev` +1，承载方静默重载
    没有可重挂实例 / 拿不到 token → 报可解释的 `remote-unreachable`，保留主机、配置与 SSH；
             用户可点「重启」或「重连」（进程扫描只用于解释 `no-token`，不产生接管）
    ```
-   运行期发现的新实例属于这条 `keepAlive` 连接对应的主机（同一 `~/.dsh`、同一 profile）时**静默重挂**；重挂发现的 pid 只有显示/承载权，**没有 kill 权**（`run/web.json` 记 `origin: "reattach"`，下一次连接 adoption 也只接管不授权）。重挂成功后 `launched` 只保留与当前监听 pid 相同的条目（包装进程的旧 pid 被清理），所以真实 npx 形态下重启会走 §5.5 的冲突提示而不是静默双实例。远端若将来提供重启广播（SSE / 关闭码），接进同一个 `noteRemoteUnreachable` 入口即可，当前不依赖它。
+   运行期发现的新实例属于这条 `keepAlive` 连接对应的主机（同一 `~/.dsh`、同一 profile）时**静默重挂**；重挂发现的 pid 只有显示/承载权，**没有 kill 权**（`run/instances/<pid>.json` 记 `origin: "reattach"`，下一次连接 adoption 也只接管不授权）。重挂成功后 `launched` 只保留与当前监听 pid 相同的条目（包装进程的旧 pid 被清理），所以真实 npx 形态下重启会走 §5.5 的冲突提示而不是静默双实例。远端若将来提供重启广播（SSE / 关闭码），接进同一个 `noteRemoteUnreachable` 入口即可，当前不依赖它。
 
    重挂失败分两类：**传输问题**（网络类错误，或 SSH 已不可用）说明链路本身已经坏了，失败后立即交回 §5.4 的重试预算自动重拨，不停在错误卡片等用户点击；**策略问题**（拿不到 launch token、版本不符）重连也修不好，保持原有终态与说明。这两类都由 `reattach.ts` 的 `catch` 判断，错误码仍走同一套 `ErrorView`。
 
@@ -312,11 +312,11 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
   ├─ 授权（closeAuthorized，与 §5.5 同一套 /proc 证明，另加两条）
   │   1) pid 必须就是本连接绑定的那个（remote.pid），且不在 alongsidePids 里
   │   2) 本连接记录过它：launched（自己启动 / launch 记录收养）或 bound（重挂接管时的 /proc 身份）
-  │   3) run/web.json 仍命名该 pid，dshHome / profile 一致
+  │   3) run/instances/<pid>.json（或旧 run/web.json）仍命名该 pid，dshHome / profile 一致
   │   4) /proc/<pid> starttime 与记录一致，cmdline/env 仍是同一 home/profile
   │   任一不满足 → 不 kill，409 + 可读原因；连接保持原样（不会半停）
-  ├─ pid 已消失 → 不 kill，只清 run/web.json（clearRunRegistry，绝不按残留 pid 发信号）
-  ├─ 否则 stopRemoteWeb(pid)：SIGTERM → 等待 → SIGKILL，并删 run/web.json
+  ├─ pid 已消失 → 不 kill，只清该 pid 的注册表记录（clearRunRegistry，绝不按残留 pid 发信号）
+  ├─ 否则 stopRemoteWeb(pid)：SIGTERM → 等待 → SIGKILL，并只删该 pid 的 run/instances/<pid>.json（遗留 run/web.json 仅在同 pid 时删除）
   └─ 复用 disconnectHost(..., {stopped:true})：抑制存活策略自己的停止（不再发第二次信号）与空闲停止；
      desired=idle、取消重连 / 空闲计时器 / 心跳、关隧道、释放 SSH、status=disconnected、progress=null；
      主机条目、凭据与 keepAlive 不变
@@ -327,7 +327,7 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
   pid，并把动作过程（`stopping-remote`）与拒绝原因（409 + `stop-unavailable`）告诉用户。两者的语义在
   [api.md](api.md) 里分开写。
 - 停掉后不触发自动重连（`desired = idle`），卡片回到「断线」，点「重连」重新走完整连接管线起一个新实例；
-  因为 `run/web.json` 随停止被删除，下一次 connect 不会把死 pid 当残留实例、也不会弹「远端已有手工启动的
+  因为该 pid 的注册表记录随停止被删除，下一次 connect 不会把死 pid 当残留实例、也不会弹「远端已有手工启动的
   DSH」冲突（§6.3）。
 - `disconnectHost(..., {stopped:true})` 同时抑制存活策略自己的停止（`keepAlive: "stop"` 平时会在 teardown 再
   发一次 stop）与空闲停止：那次信号的 pid 是几条 SSH 命令之前记录的，动作刚证明它该停（或已消失）之后再来
@@ -351,11 +351,12 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
 - 预检回读不一致 → `version-mismatch`，连接中止。收养旧进程前校验 run registry（`dshHome`、`profile`、版本）；版本不符且属于本插件时先停止再另起。
 
 ### 6.3 收养与冲突
-- 收养：读插件状态目录的 `run/web.json`，要求 pid 存活、HTTP 可达。记录里 `origin: "launch"`（启动脚本或本地重启写的）才授予 kill 权；`origin: "reattach"`（运行期重挂写的）只接管显示。记录现在还保存该实例自己的 `port` 与 `token`，所以接管不再依赖共享 `logs/web.log` 的最后一行（多实例并存时那一行可能属于别人）。
+- 收养：读取插件状态目录 `run/instances/*.json`（并兼容旧 `run/web.json`，下一次写入迁移），按 startedAt 从新到旧挑 dshHome/profile 匹配且 pid 存活的记录，要求 HTTP 可达。记录里 `origin: "launch"`（启动脚本或本地重启写的）才授予 kill 权；`origin: "reattach"`（运行期重挂写的）只接管显示。每条记录保存该实例自己的 `port`、`token`、`startTime`，所以接管不再依赖共享 `logs/web.log` 的最后一行，也不会因新实例启动而丢失旧实例的线索。
 - **三态探测**：`adoptRemoteWeb` 的返回是 `adopted` / `stale` / `absent`。只要 `/proc` 证明了 pid 存活，HTTP 探针失败就只降低到 `stale`（附 reason），不再返回“没有实例”——那条旧语义会让插件在慢实例旁边静默另起一个，旧进程从此没人定位得到（#103）。
 - **stale 的三种收场**：`adopt`（按 8s/15s 的更长时限重探，成功就复用）、`stop`（先按 `/proc` 复核 dshHome/profile 仍一致，再 SIGTERM/SIGKILL 并启动新实例；复核不过则不杀）、`alongside`（仅版本不一致时提供：保留它并另起同版本实例，写入共享 `~/.dsh` 的 warning）。`cancel` 以 `remote-dsh-stale` 结束本次连接，远端不动。
 - **记住选择**：`remember` 把答案写进主机条目的 `stalePolicy`（默认 `ask`）。之后连接直接按它执行、不再提问；主机编辑表单可改回 `ask`。`adopt` 落在版本不一致的场景时按 `stop` 执行（版本不一致本来就不能接管）。
 - 冲突：远端已有手工启动的 DSH 时，列出进程并让用户选 `stop` / `alongside` / `cancel`；`alongside` 会在主机卡片留下共享 `~/.dsh` 的 warning，并记住这些 pid，之后本地重启远端时不再重复询问（§5.5），且这些 pid 永不被自动 kill。
+- **孤儿实例清理**：管理卡片上的「清理孤儿实例」只对仍有 SSH 的已连接/`remote-unreachable` 主机开放。Host 在一条 SSH 命令里扫描同 profile + `DSH_HOME` 的 DSH 进程（pid / `/proc` starttime / 启动时间 / CPU / RSS / `DSH_REMOTE_GO_OWNED` 标记），逐 pid 比对注册表记录并读取监听端口与版本；返回的候选必须同时满足「插件标记或有效注册表记录」「非当前连接 / `launched` / `bound` / `alongside`」「注册表记录的启动时刻与当前 `/proc` 不冲突」。客户端抽屉（`OrphanCleanupModal`）逐条显示并让用户勾选，提交后 Host 重新扫描，仅对仍为候选的 pid 调 `stopRemoteWeb(pid, expectedStartTime)`；停止脚本在发信号前再次核对 `/proc/<pid>/stat` 的启动时刻，不符则以 `identity-changed` 拒绝，确认停止后只删除该 pid 的记录文件。`POST /hosts/:id/orphans` 与 `POST /hosts/:id/orphans/cleanup` 见 [api.md](api.md)。
 - 运行期重挂（§5.6）与连接期收养不是一回事：重挂只用于本连接对应的主机（同一 `~/.dsh` + profile），不弹冲突提示；连接期才需要用户在「停掉手工实例 / 并存 / 取消」之间选择。
 
 ### 6.4 存活策略
@@ -478,7 +479,7 @@ SSE 状态帧与诊断导出读的都是它，所以 `/state` 与 `/events` 不�
 3. 桌面端：点某台主机后远端界面铺满窗口，本地与远端侧边栏顶部都有主机条；浏览器端：同一操作让远端界面进入
    同源 iframe，主机条同样出现在远端侧边栏顶部。两端都能点「本地」回来；本地页面那份行可直接点另一台切换，
    远端页面里的行只列「本地」+ 当前主机，跨主机切换要先回本地再选。
-4. 断线后按设置自动重连；手动断开 / 关闭本地不误杀远端任务（按策略）；诊断导出包含 10 项检查且已脱敏；中英文界面均可完整操作。
+4. 断线后按设置自动重连；手动断开 / 关闭本地不误杀远端任务（按策略）；诊断导出包含 11 项检查（含存活实例计数与端口）且已脱敏；中英文界面均可完整操作。
 5. 浏览器端在远端界面里：代码块/工具输出的「复制」真的写入剪贴板（失败有提示），点消息里的 `https://` 链接在顶层标签页打开
    （页面不会被导航走、也不出现空白嵌套页），远端与本地改偏好互不影响；麦克风与登录弹窗所需的 `allow` 已声明。
 6. 本地会话里问「我有哪些主机 / 哪台连着」能直接答出清单与状态；返回值里没有任何凭证、指纹或 `~/.ssh` 路径；

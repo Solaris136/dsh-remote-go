@@ -72,22 +72,25 @@
   `a stop keeps kept-alongside for that same pid kept alongside but never launched`；
   `stop and restart refuse an empty profile, while the idle shape still allows one`；
   `the gate still answers every OwnershipReason literal, so the frozen table stays real`；
-  `every stopWeb call site is registered, and exactly four skip the ownership gate`。
+  `every stopWeb call site is registered, and only the five known sites skip the ownership gate`。
 - **代码位置**：`src/connect/pipeline.ts:148`、`:164`、`:354`、`:357`、`src/host-runtime.ts:281`、`:283`、
   `src/prompts.ts:124`、`:134`、`:194`、`:222`、`:251`、`:264`、`src/runtime/rules.ts:181`
-- **已知缺口（安全审查 M-3，P7b 登记，0.3.4 追加一处）**：有四处 `stopWeb` 调用**不经过** `proveOwnership`：
+- **已知缺口（安全审查 M-3，P7b 登记，0.3.4 追加一处，0.4.1 追加孤儿清理一处）**：有五处 `stopWeb` 调用**不经过** `proveOwnership`：
   `src/connect/pipeline.ts:366`（adopt 到一个版本不匹配的旧实例后停止它）、`:395`（registry 里
-  "不可 adopt 的遗留实例"）、`src/host-lifecycle.ts:393`（teardown 的 `stopRemote`）和
-  `src/connect/stale.ts`（用户在「远端已有实例但接管没成功」的提问里选择「杀掉它并重启」）。前三处与 `main`
+  "不可 adopt 的遗留实例"）、`src/host-lifecycle.ts:393`（teardown 的 `stopRemote`）、
+  `src/connect/stale.ts`（用户在「远端已有实例但接管没成功」的提问里选择「杀掉它并重启」）和
+  `src/connect/orphans.ts#cleanupOrphanInstances`（用户显式勾选的孤儿实例清理，#106）。前三处与 `main`
   同源，都只信运行态/registry 记录里的 pid（`:395` 另核对 home/profile）；第四处是用户显式确认的动作，停止前
   必读一次 `/proc` 身份并要求 dshHome/profile 仍是记录里的那个，身份不符即拒绝停止（PID 复用不会误杀）。
-  仍然没有 `/proc` 起始时间复验——记录里没有起始时间可用——所以它仍计入"绕过闸门"的清单。
+  该类仍没有 `/proc` 起始时间复验，所以计入"绕过闸门"的清单；孤儿清理则在信号前重新扫描 `/proc` 并把期望的
+  `/proc/<pid>/stat` 启动时刻传给停止脚本复核，pid 复用或不再候选时拒绝（`identity-changed` / `not-candidate`）。
   风险是 **pid 复用可能误杀**：记录写入后远端重启或 pid 回绕，停止信号会落到一个恰好复用了该 pid 的无关
-  进程上；`proveOwnership` 的 `pid-reused` 检查正是为这个窗口准备的。为什么这几条路径不走闸门：pipeline 的
+  进程上；`proveOwnership` 的 `pid-reused` 检查正是为这个窗口准备的。为什么前四条路径不走闸门：pipeline 的
   两处与 teardown 一处早于 `launched`/`bound` 记录存在（让它们也走闸门会改变 connect/teardown 的停止时机与
-  失败路径），stale 一处则是用户显式选择、本来就没有"本连接启动过它"的记录。本次只做登记与锁定——
-  `every stopWeb call site is registered, and exactly four skip the ownership gate` 会枚举全部
-  `stopWeb` 调用点，多出第五处（或把已有闸门调用挪出闸门）立刻失败。后续收口时，pipeline 两处应先
+  失败路径），stale 一处则是用户显式选择、本来就没有"本连接启动过它"的记录；孤儿清理同样没有当前连接对
+  这些旧实例的 `launched` 记录。本次只做登记与锁定——
+  `every stopWeb call site is registered, and only the five known sites skip the ownership gate` 会枚举全部
+  `stopWeb` 调用点，多出第六处（或把已有闸门调用挪出闸门）立刻失败。后续收口时，pipeline 两处应先
   `rememberLaunched`/`rememberBound` 再 prove，teardown 一处需在清空 `remote` 之前保留 home/profile。
 - **`OwnershipReason` 理由码全集**（DECISIONS §H5：字面量逐字冻结；改动即改用户可见文案）：
 
@@ -98,7 +101,7 @@
   | `kept-alongside` | 步骤 4/6：pid 在 `alongsidePids` 里（stop/idle 先查，restart 在记录之后查） | 是 | 停止卡片 technical；重启日志；空闲停止日志 |
   | `not-launched-by-this-connection` | 步骤 5：restart/stop 形态没有任何可授权记录 | 是 | 停止卡片 technical；重启日志 `restart: not stopping pid … (<reason>)` |
   | `not-owned` | 步骤 5：idle 形态没有任何可授权记录 | 是 | 空闲停止 verdict（`idle-stop.test.ts` deep-equal）与日志 |
-  | `registry-mismatch` | 步骤 7：stop 形态 `run/web.json` 不认这个 pid/home/profile | 是 | 停止卡片 technical |
+  | `registry-mismatch` | 步骤 7：stop 形态该 pid 的 run registry 记录（`run/instances/<pid>.json` 或旧 `run/web.json`）不认这个 pid/home/profile | 是 | 停止卡片 technical |
   | `identity-missing` | 步骤 8：`/proc` 说进程已不存在 | 是 | stop 视为"已经没了"（清 stale registry，不报错）；restart/idle 记日志 |
   | `identity-unreadable` | 步骤 8：读取 `/proc` 抛异常（模板臂也可能产生同值） | 是 | 停止卡片 technical；重启日志；空闲停止日志 |
   | `identity-<reason>` | 步骤 8：`/proc` 的其它失败原样带出 | 前缀冻结，后缀取 `ProcessIdentity.reason` | 停止卡片 technical；重启日志；空闲停止日志 |
@@ -233,9 +236,11 @@
 
 ### M4 — 远端进程以 run registry 为准
 
-- **不变量**：远端进程身份以 run registry 为准：原子写入（temp + rename）、只在确认停止后按 pid 删除、
-  残缺/旧格式记录仍能解析出 pid；记录还保存该实例自己的 `port` 与 `token`（0.3.4），所以接管一个健康实例
-  不再依赖共享 `logs/web.log` 的最后一行；pid 未知时才用就绪行 + `/proc` 反查作为最后手段。
+- **不变量**：远端进程身份以 run registry 为准：每实例 `run/instances/<pid>.json` 原子写入（temp + rename）、
+  新写入不覆盖其他 pid 的存活记录、只在确认停止后按 pid 删除该文件、残缺/旧格式记录仍能解析出 pid；记录还保存
+  该实例自己的 `port` 与 `token`（0.3.4）和内核 `startTime`（0.4.1 起），所以接管一个健康实例不再依赖共享
+  `logs/web.log` 的最后一行；pid 未知时才用就绪行 + `/proc` 反查作为最后手段。旧 `run/web.json` 仍可读并在下一次
+  写入时迁移。孤儿清理只能终止重新扫描后仍为候选、且 `/proc` 启动时刻与期望一致的 pid（issue #106）。
 - **为什么**：registry 是唯一能证明"这个 pid 是本插件启动的"的持久证据。非原子写会留下半行，让 adopt
   误读 pid；删早了会失去唯一的 pid；只信内存则本地进程重启后就再也找不到那个远端实例。共享日志是所有实例
   共用的追加文件，`tail -n 1` 在多实例并存时会指向别人，把 port/token 与 registry 的 pid 错配。

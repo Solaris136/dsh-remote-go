@@ -10,7 +10,8 @@ import { layoutForRuntime, type RemoteLayout } from '../layout.js'
 import { applyManagedNodeFacts, managedNodeVersionFromEngine } from '../node-runtime.js'
 import type { RemoteFacts } from '../probe.js'
 import { requestHostKey } from '../prompts.js'
-import { registryNamesInstance } from '../remote-web/registry.js'
+import { registryNamesInstance, registryRecords } from '../remote-web/registry.js'
+import { commandMatchesProfile } from '../remote-web/resolve.js'
 import type { AdoptedRemoteWeb } from '../remote-web/resolve.js'
 import type { StartedRemoteWeb } from '../remote-web/start.js'
 import { dispatch, scopeFactsFor } from '../runtime/dispatch.js'
@@ -314,19 +315,34 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
     gate()
     if (!webInfo) {
       // A row we refused to adopt still names a process on this ~/.dsh profile: two clients must not write the same session files.
-      const leftover = await ctx.deps.readRegistry(runtime.ssh, layout)
+      const leftovers = registryRecords(await ctx.deps.readRegistry(runtime.ssh, layout))
       assertStillWanted(ctx, runtime)
-      const leftoverPid = Number(leftover?.pid ?? 0)
-      if (keptStalePid !== 0 && leftoverPid === keptStalePid) {
-        log('info', `leaving the stale remote web instance alone (pid ${keptStalePid}), as chosen`)
-      } else if (leftover?.origin === 'reattach') {
-        log('info', `leaving a re-attached remote web instance alone (pid ${leftoverPid || 'unknown'})`)
-      } else if (registryNamesInstance(leftover, layout, profile, leftoverPid)) {
-        try {
-          await ctx.deps.stopWeb(runtime.ssh, layout, { pid: leftoverPid })
-          log('info', `stopped a non-adoptable remote web instance pid=${leftoverPid}`)
-        } catch (error) {
-          log('warn', 'could not stop the non-adoptable remote web:', messageOf(error))
+      for (const leftover of leftovers) {
+        const leftoverPid = Number(leftover?.pid ?? 0)
+        if (keptStalePid !== 0 && leftoverPid === keptStalePid) {
+          log('info', `leaving the stale remote web instance alone (pid ${keptStalePid}), as chosen`)
+        } else if (leftover?.origin === 'reattach') {
+          log('info', `leaving a re-attached remote web instance alone (pid ${leftoverPid || 'unknown'})`)
+        } else if (registryNamesInstance(leftover, layout, profile, leftoverPid)) {
+          // Prove /proc still names this DSH before signalling: a recorded pid may have been reused since it was written.
+          const identity = await ctx.deps.processIdentity(runtime.ssh, leftoverPid)
+          const sameProcess =
+            identity.ok === true &&
+            (identity.dshHome === '' || identity.dshHome === layout.dshHome) &&
+            commandMatchesProfile(identity.command, profile)
+          if (!sameProcess) {
+            log('warn', `leaving a non-matching leftover registry pid ${leftoverPid} alone`)
+            if (identity.ok !== true && identity.reason === 'missing') {
+              await ctx.deps.clearRegistry(runtime.ssh, layout, leftoverPid)
+            }
+            continue
+          }
+          try {
+            await ctx.deps.stopWeb(runtime.ssh, layout, { pid: leftoverPid })
+            log('info', `stopped a non-adoptable remote web instance pid=${leftoverPid}`)
+          } catch (error) {
+            log('warn', 'could not stop the non-adoptable remote web:', messageOf(error))
+          }
         }
       }
       await resolveForeignConflict(ctx, runtime, layout, profile)

@@ -7,6 +7,20 @@
 本文件记录用户可感知的变更，格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)，日期为 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+### 新增
+
+- **多实例远端注册表（#106）**：远端记录从单文件 `run/web.json` 改为每实例一条 `run/instances/<pid>.json`，临时文件 + rename 原子写入，新实例只写自己的 pid 文件、不再覆盖仍存活的旧记录；旧 `run/web.json` 仍可读取并在下一次写入时迁移为该 pid 的记录。记录保存 pid / port / token / startedAt / startTime / origin，所有权、接管与停止都按 pid 查找对应记录。
+- **「清理孤儿实例」入口（#106）**：已连接主机的卡片新增「清理孤儿实例」。按 profile + `DSH_HOME` 扫描 `/proc` 并与注册表比对，逐条给出 pid、启动时间、端口、版本、CPU、RSS 与来源；勾选后显式终止所选实例。只列出带 `DSH_REMOTE_GO_OWNED` 标记（#97）或仍与有效注册表记录匹配的插件实例；当前连接 / 刚启动的实例、`alongside` 保留的实例、未带标记的手工实例以及 pid 已被复用的记录不会被触碰。终止前会重新扫描并把期望的 `/proc` 启动时刻传给停止脚本复核，只清理确认停止的 pid 文件。
+- **诊断新增「远端 DSH 存活实例」**：在已连接的 SSH 会话上统计同 profile + `DSH_HOME` 的存活实例数量与端口，超过 1 个时标记为失败，用于发现「越连越多」的趋势。
+- 新增 API `POST /hosts/:id/orphans` 与 `POST /hosts/:id/orphans/cleanup`；`API_VERSION` 升到 `2.14`（只增接口与字段）。
+
+### 变更
+
+- 远端 DSH 诊断检查从 10 项增至 11 项（新增 `live-instances`，位于 `remote-version` 之后）。
+- 开发依赖更新：`puppeteer-core` 升到 26.1.0，`@types/node` 与 `js-yaml` 随 Dependabot 升级。
+
 ## [0.4.0] - 2026-12-13
 
 把 DSH 0.3 已经提供的四块能力接回来，最低版本随之抬到 0.3.0-rc.1：路由鉴权、存储域、OpenSSH 有效配置与模型工具的边界。**0.2 支持移除是破坏性变更，因此主版本升到 0.4.0。**

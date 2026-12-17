@@ -14,7 +14,7 @@ import { SshConnection } from '../../dist/src/ssh.js'
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..', '..')
 const SIM_SCRIPT = path.join(ROOT, 'e2e', 'sim', 'simulated-remote.mjs')
-const REGISTRY_PATH = '/home/sim/.dsh/remote-go/run/web.json'
+const instanceRegistryPath = (pid) => `/home/sim/.dsh/remote-go/run/instances/${pid}.json`
 const QUIET = { warn() {}, info() {}, debug() {}, error() {} }
 const CREDENTIALS = { username: 'sim', password: 'sim' }
 function tail(lines) {
@@ -179,7 +179,7 @@ test(
       const firstUrl = service.openInfo(host.id).url
       const firstToken = /[?&]token=([^&]+)/.exec(firstUrl)?.[1] ?? ''
       assert.ok(firstToken.length > 0)
-      const firstRegistry = JSON.parse((await readRemoteText(state, REGISTRY_PATH)).stdout)
+      const firstRegistry = JSON.parse((await readRemoteText(state, instanceRegistryPath(firstPid))).stdout)
       assert.equal(firstRegistry.pid, firstPid)
       assert.equal(firstRegistry.port, firstPort)
 
@@ -209,8 +209,8 @@ test(
           (error) => error.code === 'ECONNREFUSED' || error.code === 'ECONNRESET',
           'the stopped remote web must not answer any more',
         )
-        const registry = await readRemoteText(state, REGISTRY_PATH)
-        assert.equal(registry.stdout.trim(), '', 'the stale run registry must not be left behind')
+        const registry = await readRemoteText(state, instanceRegistryPath(firstPid))
+        assert.equal(registry.stdout.trim(), '', 'the stopped instance record must not be left behind')
         // Opening the remote UI is refused while the host is disconnected.
         await assert.rejects(
           () => service.stopRemote(host.id),
@@ -241,7 +241,7 @@ test(
         const health = await httpGet(view.remote.localPort, '/api/health')
         assert.match(health.body, /"simulated":true/)
         // The reconnect really launched a new instance: the remote registry names the new pid/port.
-        const registry = JSON.parse((await readRemoteText(state, REGISTRY_PATH)).stdout)
+        const registry = JSON.parse((await readRemoteText(state, instanceRegistryPath(view.remote.pid))).stdout)
         assert.equal(registry.pid, view.remote.pid)
         assert.equal(registry.port, view.remote.port)
         assert.equal(registry.origin, 'launch')

@@ -4,6 +4,7 @@ import { errors } from '../errors.js'
 import type { HostRuntime } from '../host-runtime.js'
 import type { RemoteLayout } from '../layout.js'
 import { askConflict } from '../prompts.js'
+import { registryRecords } from '../remote-web/registry.js'
 import { isPid, messageOf } from '../util.js'
 
 /** The note a launch logs after it had to re-enable the remote profile's browser Remote-Event carrier. */
@@ -27,9 +28,11 @@ export async function resolveForeignConflict(
   const keptAlongside = answered.map(Number)
   const ignorePids = answered.filter((pid) => isPid(pid))
   try {
-    const registry = await ctx.deps.readRegistry(runtime.ssh, layout)
-    const pid = Number(registry?.pid)
-    if (isPid(pid) && registry?.dshHome === layout.dshHome && registry?.profile === profile) ignorePids.push(pid)
+    const records = registryRecords(await ctx.deps.readRegistry(runtime.ssh, layout))
+    for (const registry of records) {
+      const pid = Number(registry.pid)
+      if (isPid(pid) && registry.dshHome === layout.dshHome && registry.profile === profile) ignorePids.push(pid)
+    }
   } catch (error) {
     // swallow-ok: registry absence is normal; the scan below still finds foreign processes
     ctx.progress.log(runtime, 'debug', 'foreign DSH: registry read failed:', messageOf(error))
