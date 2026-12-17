@@ -4,7 +4,7 @@
  * (issue #106). */
 import { DEFAULT_REMOTE_PROFILE } from '../constants.js'
 import { errors } from '../errors.js'
-import { instanceRegistryFile, type RemoteLayout } from '../layout.js'
+import type { RemoteLayout } from '../layout.js'
 import type { SshPort } from '../ssh-port.js'
 import { isPid, messageOf, nowIso, shellQuote } from '../util.js'
 import { normalizeVersion } from '../version.js'
