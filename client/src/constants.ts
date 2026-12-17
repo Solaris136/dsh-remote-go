@@ -53,6 +53,7 @@ const DIAGNOSE_IDS = [
   'remote-ui',
   'remote-node',
   'remote-version',
+  'live-instances',
   'model-credentials',
   'desktop-guard',
 ]

@@ -3,7 +3,7 @@ import type { RemoteDeps, Reporter, Transport } from '../context.js'
 import type { BoundProcess, HostRuntime, LaunchedProcess } from '../host-runtime.js'
 import type { RemoteLayout } from '../layout.js'
 import type { ProcessIdentity } from '../remote-proc.js'
-import { registryNamesInstance, type RunRegistryRecord } from '../remote-web/registry.js'
+import { findInstanceRecord, type RunRegistryRecord } from '../remote-web/registry.js'
 import { commandMatchesProfile } from '../remote-web/resolve.js'
 import { isPid } from '../util.js'
 import { readRegistryQuietly } from './registry.js'
@@ -185,9 +185,9 @@ export async function proveOwnership(
   if (proof === null) return refuse(noProofReason)
   if (keptAlongside) return refuse('kept-alongside')
   if (options.requireRegistry === true) {
-    const registry = await readRegistryQuietly(ctx, runtime, layout)
-    evidence.registry = registry
-    if (!registryNamesInstance(registry, layout, profile, pid)) return refuse('registry-mismatch')
+    const records = await readRegistryQuietly(ctx, runtime, layout)
+    evidence.registry = findInstanceRecord(records, layout, profile, pid)
+    if (evidence.registry === null) return refuse('registry-mismatch')
   }
   let identity: ProcessIdentity
   try {

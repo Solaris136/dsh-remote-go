@@ -478,8 +478,8 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // The contract version moves with the contract (docs/api.md): v2.13 adds the stale-instance decision.
-  assert.equal(result.json.apiVersion, '2.13')
+  // The contract version moves with the contract (docs/api.md): v2.14 adds orphan scanning/cleanup and the live-instances row.
+  assert.equal(result.json.apiVersion, '2.14')
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
 
@@ -746,6 +746,61 @@ test('a successful write clears the corruption flag instead of warning forever',
     assert.equal(service.store.hostsCorrupt, false)
     assert.equal(service.snapshot().storeCorrupt, false)
   } finally {
+    await service.shutdown()
+  }
+})
+
+test('POST /hosts/:id/orphans lists candidates and POST /orphans/cleanup terminates only the selected safe pids', async () => {
+  const candidate = {
+    pid: 777,
+    startTime: '10000',
+    startedAt: new Date(1700000100000).toISOString(),
+    owned: true,
+    dshHome: '/home/ubuntu/.dsh',
+    command: 'dsh --profile web',
+    cpuPercent: 1.5,
+    rssKb: 102400,
+    profile: 'web',
+    registered: false,
+    recordReused: false,
+    origin: null,
+    port: 38123,
+    version: '0.4.0',
+  }
+  const instances = [candidate]
+  const stopped = []
+  const { service } = await makeTestService({
+    scanInstances: async () => ({ ok: true, instances: instances.slice() }),
+    stopWeb: async (_ssh, _layout, options) => {
+      stopped.push(options)
+      const index = instances.findIndex((item) => item.pid === options.pid)
+      if (index >= 0) instances.splice(index, 1)
+      return { ok: true, output: 'STOPPED' }
+    },
+  })
+  const api = await startApi(service)
+  try {
+    const host = await createHost(service)
+    await post(api.base, `/hosts/${host.id}/connect`)
+    await waitFor(() => service.snapshot().hosts[0].status === 'connected')
+    const listed = await post(api.base, `/hosts/${host.id}/orphans`)
+    assert.equal(listed.status, 200)
+    assert.equal(listed.json.ok, true)
+    assert.deepEqual(
+      listed.json.candidates.map((item) => item.pid),
+      [777],
+    )
+    assert.equal(listed.json.candidates[0].startTime, undefined, 'the kernel identity stays server-side')
+    const bad = await post(api.base, `/hosts/${host.id}/orphans/cleanup`, { pids: [] })
+    assertRefusal(bad, 400, 'invalid-input')
+    const cleaned = await post(api.base, `/hosts/${host.id}/orphans/cleanup`, { pids: [777, 4242] })
+    assert.equal(cleaned.status, 200)
+    assert.deepEqual(cleaned.json.stopped, [777])
+    assert.deepEqual(cleaned.json.failed, [{ pid: 4242, reason: 'not-candidate' }])
+    assert.deepEqual(cleaned.json.candidates, [])
+    assert.deepEqual(stopped, [{ pid: 777, expectedStartTime: '10000' }])
+  } finally {
+    await api.close()
     await service.shutdown()
   }
 })

@@ -157,7 +157,7 @@ const LIST_DESCRIPTION = [
 ].join('\n')
 const REVEAL_DESCRIPTION = [
   'dsh-remote-go keeps its three tools hidden until this entry is called, so a session that never touches remote hosts pays almost nothing for them.',
-  'Call it to unlock, for this session: remote_hosts_list (configured hosts, live connection state, SSH user and port — read-only), remote_host_report (one connected host’s ten-point diagnosis plus its connect log — read-only), and remote_exec (one command on a connected host, over the plugin’s existing SSH link; its write mode is off unless the human turned it on).',
+  'Call it to unlock, for this session: remote_hosts_list (configured hosts, live connection state, SSH user and port — read-only), remote_host_report (one connected host’s eleven-point diagnosis plus its connect log — read-only), and remote_exec (one command on a connected host, over the plugin’s existing SSH link; its write mode is off unless the human turned it on).',
   'Call it when the user asks about their remote DSH hosts, why a host fails to connect, or wants something read or run on one of them. It changes nothing on any host, opens no connection, and is idempotent; the unlocked tools become callable on the next step.',
   '中文：dsh-remote-go 的三个工具默认隐藏，调用本入口为当前会话解锁主机清单（只读）、体检报告（只读）与远端命令（写模式需人类在插件配置里打开）。它不碰主机、不建连接、可重复调用，解锁的工具在下一步可用。',
 ].join('\n')

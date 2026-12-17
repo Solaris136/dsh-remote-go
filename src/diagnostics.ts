@@ -1,9 +1,11 @@
 /** The diagnostic checklist: read-only, opens no new connections, and redacts the exported report. */
 import { isNodeVersionSupported, versionParity } from './version.js'
-import { nowIso } from './util.js'
+import { messageOf, nowIso } from './util.js'
 import type { BilingualText } from './util.js'
 import { redactObject } from './redact.js'
 import type { HostRuntime, RestartRecord } from './host-runtime.js'
+import { layoutForRuntime } from './layout.js'
+import { scanLiveInstances } from './remote-web/instances.js'
 /** One checklist row: a stable id, its label and the verdict. */
 export interface DiagnosticCheck {
   id: string
@@ -30,6 +32,7 @@ const TITLES: Record<string, BilingualText> = {
   'remote-ui': { zh: '远端界面可达性', en: 'Remote UI reachability' },
   'remote-node': { zh: '远端 Node 运行时', en: 'Remote Node runtime' },
   'remote-version': { zh: '远端 DSH 版本', en: 'Remote DSH version' },
+  'live-instances': { zh: '远端 DSH 存活实例', en: 'Live remote DSH instances' },
   'model-credentials': { zh: '模型凭据', en: 'Model credentials' },
   'desktop-guard': { zh: '远端桌面功能检查', en: 'Remote desktop guard' },
 }
@@ -37,7 +40,10 @@ const NOT_PROBED: BilingualText = { zh: '未探测远端环境。', en: 'Remote 
 const t = (zh: string, en: string): BilingualText => ({ zh, en })
 type CheckStatus = DiagnosticCheck['status']
 
-export async function diagnoseHost(runtime: HostRuntime, ctx: { targetVersion: string }): Promise<DiagnosticsReport> {
+export async function diagnoseHost(
+  runtime: HostRuntime,
+  ctx: { targetVersion: string; scanInstances?: typeof scanLiveInstances },
+): Promise<DiagnosticsReport> {
   const checks: DiagnosticCheck[] = []
   const push = (id: string, status: CheckStatus, detail: BilingualText): void => {
     checks.push({ id, title: TITLES[id], status, detail })
@@ -137,6 +143,39 @@ export async function diagnoseHost(runtime: HostRuntime, ctx: { targetVersion: s
   if (parity.status === 'same') versionStatus = 'pass'
   else if (parity.status === 'different') versionStatus = 'fail'
   push('remote-version', versionStatus, { zh: parity.message.zh, en: parity.message.en })
+  let instancesStatus: CheckStatus = 'unknown'
+  let instancesDetail = t('尚未探测远端存活实例。', 'Live remote instances have not been probed.')
+  if (sshLive && runtime.ssh) {
+    try {
+      const profile = runtime.remote.profile ?? 'web'
+      const scan = await (ctx.scanInstances ?? scanLiveInstances)(runtime.ssh, layoutForRuntime(runtime), profile)
+      if (scan.ok === true) {
+        const list = scan.instances
+        const rendered = list.map((item) => `pid ${item.pid} ${item.port ?? '?'}`).join(', ')
+        instancesStatus = list.length > 1 ? 'fail' : 'pass'
+        instancesDetail =
+          list.length === 0
+            ? t('存活实例 0 个。', '0 live instances.')
+            : list.length === 1
+              ? t(
+                  `存活实例 1 个：pid ${list[0].pid}，端口 ${list[0].port ?? '未知'}。`,
+                  `1 live instance: pid ${list[0].pid}, port ${list[0].port ?? 'unknown'}.`,
+                )
+              : t(`存活实例 ${list.length} 个：${rendered}。`, `${list.length} live instances: ${rendered}.`)
+      } else {
+        instancesDetail = t(
+          `读取远端存活实例失败：${scan.technical}`,
+          `Could not inspect live remote instances: ${scan.technical}`,
+        )
+      }
+    } catch (error) {
+      instancesDetail = t(
+        `读取远端存活实例失败：${messageOf(error)}`,
+        `Could not inspect live remote instances: ${messageOf(error)}`,
+      )
+    }
+  }
+  push('live-instances', instancesStatus, instancesDetail)
   const credentials = facts
     ? Boolean(facts.credentialsFile || facts.deepseekKeyEnv || facts.providerEnvKeys.length > 0)
     : false

@@ -411,6 +411,20 @@ window.__ModuleLoader__.load({
     .drg-diag-check-body { min-width: 0; }
     .drg-diag-check-title { font-size: 12.5px; font-weight: 500; }
     .drg-diag-check-detail { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+    .drg-orphan { display: flex; flex-direction: column; gap: 12px; }
+    .drg-orphan-notices { display: flex; flex-direction: column; gap: 6px; }
+    .drg-orphan-list-wrap { display: flex; flex-direction: column; gap: 10px; }
+    .drg-orphan-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+    .drg-orphan-row {
+      display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+      border: 1px solid var(--dsw-alias-border-l4); border-radius: var(--dsw-radius-md);
+      background: var(--dsw-alias-bg-layer-1);
+    }
+    .drg-orphan-row > input { margin-top: 3px; }
+    .drg-orphan-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .drg-orphan-pid { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .drg-orphan-facts { display: flex; flex-wrap: wrap; gap: 3px 16px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+    .drg-orphan-fact strong { font-weight: 500; color: var(--dsw-alias-label-tertiary); }
 
     /* ---- forms -------------------------------------------------------------- */
     .drg-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; min-width: 0; }

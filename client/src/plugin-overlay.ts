@@ -34,6 +34,7 @@ function PluginOverlay(props: PluginOverlayProps) {
   const [remoteUrl, setRemoteUrl] = useState<RemoteUrlState | null>(null)
   const [busyHostId, setBusyHostId] = useState<string | null>(null)
   const [diagnose, setDiagnose] = useState<DiagnoseState | null>(null)
+  const [orphans, setOrphans] = useState<OrphanState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<HostLike | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -131,7 +132,18 @@ function PluginOverlay(props: PluginOverlayProps) {
       { props, t, locale, notify, errorMessage, remote },
       { downloadJobsRef, setDownloadJobs, downloadPolls, downloadRemoval, downloadHandlerRef },
       { target, setTarget, setManageOpen, setManageView, setConnectHostId, setRemoteUrl, setBusyHostId },
-      { diagnose, setDiagnose, pendingDelete, setPendingDelete, deleting, setDeleting, deleteArmed, setDeleteArmed },
+      {
+        diagnose,
+        setDiagnose,
+        orphans,
+        setOrphans,
+        pendingDelete,
+        setPendingDelete,
+        deleting,
+        setDeleting,
+        deleteArmed,
+        setDeleteArmed,
+      },
       { setPasswordPrompt, setConflictBusy, setFingerprintBusy, hostsRef, pendingSwitch, pendingIntent },
     ),
   )
@@ -410,6 +422,7 @@ function PluginOverlay(props: PluginOverlayProps) {
       onEditHost: (host: HostView) => actions.openWizard({ mode: 'edit', host }),
       onDeleteHost: askDelete,
       onDiagnoseHost: actions.runDiagnose,
+      onOrphansHost: actions.runOrphans,
       onAcceptFingerprint: (host: HostView, remember: boolean) =>
         actions.answerFingerprint(host, true, remember === true),
       onRejectFingerprint: (host: HostView) => actions.answerFingerprint(host, false, false),
@@ -444,6 +457,16 @@ function PluginOverlay(props: PluginOverlayProps) {
           error: diagnose.error,
           onClose: () => setDiagnose(null),
           onRun: actions.rerunDiagnose,
+        })
+      : null,
+    orphans
+      ? h(OrphanCleanupModal, {
+          t,
+          locale,
+          state: orphans,
+          onClose: () => setOrphans(null),
+          onRetry: actions.runOrphans,
+          onCleanup: actions.cleanupOrphans,
         })
       : null,
     settingsOpen && state

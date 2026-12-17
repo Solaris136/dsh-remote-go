@@ -6,7 +6,7 @@ Open a remote DSH inside your local DSH over one SSH connection: a sidebar host 
 2. Click **Connect**. The first connection asks you to confirm the host fingerprint; the window prints staged progress — SSH, probe, runtime, launch, tunnel, verify.
 3. The remote UI takes over the window as soon as it is up. Pick **Local** in the host bar to go back, pick the host to return: it stays warm.
 
-**Manage** edits a host, runs the diagnosis report, reconnects, restarts or stops the remote DSH, and deletes a host. All three actions reuse the live SSH session, so nothing is re-authenticated.
+**Manage** edits a host, runs the diagnosis report, reconnects, restarts or stops the remote DSH, cleans up orphan instances, and deletes a host. Restart, stop and clean-up reuse the live SSH session and also report/count live plugin instances of the same profile and `DSH_HOME`; the active instance, instances kept alongside and reused pids are never touched.
 
 ## What to know
 
