@@ -88,3 +88,32 @@ test('createTunnel cleans up active sockets and forwarded channels on close', as
   assert.equal(streams[0].destroyed, true, 'a closed listener must not keep an SSH channel open')
   channelClient.destroy()
 })
+
+test('createTunnel disables Nagle on accepted loopback sockets', async () => {
+  const target = net.createServer((socket) => socket.end('ok'))
+  await new Promise((resolve) => target.listen(0, '127.0.0.1', resolve))
+  const targetPort = target.address().port
+  const tunnel = await createTunnel({ ssh: fakeSshTo(targetPort), remotePort: targetPort })
+  const original = net.Socket.prototype.setNoDelay
+  const calls = []
+  net.Socket.prototype.setNoDelay = function (enabled) {
+    calls.push({ localPort: this.localPort, enabled })
+    return original.call(this, enabled)
+  }
+  try {
+    await new Promise((resolve, reject) => {
+      const client = net.connect(tunnel.localPort, '127.0.0.1')
+      client.on('end', resolve)
+      client.on('error', reject)
+      client.resume()
+    })
+    assert.ok(
+      calls.some((call) => call.localPort === tunnel.localPort && call.enabled === true),
+      'the accepted socket must have TCP_NODELAY enabled',
+    )
+  } finally {
+    net.Socket.prototype.setNoDelay = original
+    await tunnel.close()
+    target.close()
+  }
+})

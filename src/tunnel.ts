@@ -59,6 +59,7 @@ export async function createTunnel(options: TunnelOptions): Promise<Tunnel> {
       return
     }
     sockets.add(socket)
+    socket.setNoDelay(true)
     socket.once('close', () => sockets.delete(socket))
     socket.once('error', () => sockets.delete(socket))
     const ssh = options.ssh

@@ -181,6 +181,13 @@ export class SshConnection extends EventEmitter implements SshPort {
       }
       try {
         client.connect(config)
+        // Small request/response packets over an ssh2 tunnel otherwise pay Nagle + delayed ACK (~40 ms per round trip).
+        // The vendor bundle exposes setNoDelay(); tolerate an older build without it.
+        try {
+          client.setNoDelay?.(true)
+        } catch {
+          // swallow-ok: an older ssh2 build without setNoDelay still works, just with Nagle enabled
+        }
       } catch (error) {
         attemptFailed = true
         settle(classifySshFailure(error, endpoint))

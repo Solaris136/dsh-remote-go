@@ -72,7 +72,7 @@ function acceptsCarrierUrl(surface: string | null, value: unknown): boolean {
   return surface === 'desktop' ? isValidLoopbackUrl(value) : surface === 'web' ? isValidViewPath(value) : false
 }
 const CARRIER_CSS = `
-      .drg-carrier-view{position:absolute;left:0;right:0;top:0;bottom:0;border:0;background:var(--dsw-alias-bg-base);pointer-events:auto}
+      .drg-carrier-view{position:absolute;left:0;right:0;top:0;bottom:0;width:100%;height:100%;border:0;background:var(--dsw-alias-bg-base);pointer-events:auto}
       .drg-carrier-error{position:absolute;left:0;right:0;top:0;bottom:0;z-index:2;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-base);font:13px var(--dsw-font-family)}
       .drg-carrier-error-text{max-width:52ch;line-height:1.6}
       .drg-carrier-error button{height:32px;padding:0 14px;border:0.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}
@@ -82,8 +82,9 @@ const CARRIER_CSS = `
 /** A switched-to carrier waits this long for its guest document before showing anyway. */
 const CARRIER_READY_TIMEOUT_MS = 1200
 const CARRIER_PAINT_TIMEOUT_MS = 320
-/** A framed page that never fires `load` still needs a visible failure and a way out. */
-const CARRIER_LOAD_TIMEOUT_MS = 25000
+/** A framed page that never fires `load` still needs a visible failure and a way out. A cold web profile with many
+ * plugins can legitimately take well over 25 s through the tunnel, so allow a longer grace period before overlaying it. */
+const CARRIER_LOAD_TIMEOUT_MS = 90_000
 /** The one-shot timer behind a carrier's load failure: a cold remote on a slow SSH tunnel can take well over ten
  * seconds for the whole document, so it is deliberately generous and is cancelled by the first real `load`. */
 function createLoadGuard(timeoutMs: number, onTimeout?: () => void): CarrierLoadGuard {

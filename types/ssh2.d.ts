@@ -70,6 +70,8 @@ declare module '*/vendor/ssh2.bundle.cjs' {
   /** The ssh2 client: an EventEmitter that also owns the transport methods below. */
   export class Client extends EventEmitter {
     connect(config: ConnectConfig): void
+    /** Toggle TCP_NODELAY on the underlying transport socket (ssh2 2.x). */
+    setNoDelay(enable?: boolean): void
     end(): void
     exec(
       command: string,
