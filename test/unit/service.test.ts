@@ -636,6 +636,7 @@ connectTest('diagnose returns the documented checklist', async ({ service, host 
       'remote-ui',
       'remote-node',
       'remote-version',
+      'live-instances',
       'model-credentials',
       'desktop-guard',
     ],
@@ -704,12 +705,12 @@ test('setLocalVersion adopts a detected version and only backfills a missing one
   const { service } = await makeTestService({ localVersion: null })
   assert.equal(service.snapshot().hostVersion, null)
   // The client may fill in a version the Host could not detect…
-  assert.equal(service.setLocalVersion('v0.2.2-rc.3', 'client'), true)
-  assert.equal(service.snapshot().hostVersion, '0.2.2-rc.3')
-  assert.equal(service.snapshot().targetVersion, '0.2.2-rc.3')
+  assert.equal(service.setLocalVersion('v0.4.0-rc.1', 'client'), true)
+  assert.equal(service.snapshot().hostVersion, '0.4.0-rc.1')
+  assert.equal(service.snapshot().targetVersion, '0.4.0-rc.1')
   // …but a version that is already known is never overwritten by the page.
   assert.equal(service.setLocalVersion('0.9.9', 'client'), false)
-  assert.equal(service.snapshot().hostVersion, '0.2.2-rc.3')
+  assert.equal(service.snapshot().hostVersion, '0.4.0-rc.1')
   // A locally detected version replaces the backfill: it is the Host's own reading.
   assert.equal(service.setLocalVersion('0.3.0', 'package.json:/x'), true)
   assert.equal(service.snapshot().hostVersion, '0.3.0')

@@ -153,7 +153,7 @@ async function runStopRemote(
   }
   if (gone) {
     log('info', `stop remote: the bound remote process pid=${pid} is already gone; clearing its run registry`)
-    const cleared = await ctx.deps.clearRegistry(runtime.ssh, layout)
+    const cleared = await ctx.deps.clearRegistry(runtime.ssh, layout, pid)
     if (cleared?.ok !== true)
       log('warn', 'stop remote: the stale run registry could not be cleared:', cleared?.output ?? 'no output')
   } else {

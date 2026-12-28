@@ -153,6 +153,18 @@ const api = {
     const payload = await post<{ report: DiagnoseReport }>(hostPath(hostId, '/diagnose'))
     return payload.report
   },
+  async listOrphans(hostId: string): Promise<OrphanScanResult> {
+    const payload = await post<OrphanScanResult>(hostPath(hostId, '/orphans'))
+    return { candidates: Array.isArray(payload.candidates) ? payload.candidates : [] }
+  },
+  async cleanupOrphans(hostId: string, pids: number[]): Promise<OrphanCleanupResult> {
+    const payload = await post<OrphanCleanupResult>(hostPath(hostId, '/orphans/cleanup'), { pids })
+    return {
+      stopped: Array.isArray(payload.stopped) ? payload.stopped : [],
+      failed: Array.isArray(payload.failed) ? payload.failed : [],
+      candidates: Array.isArray(payload.candidates) ? payload.candidates : [],
+    }
+  },
   async saveSettings(patch: SettingsPatch): Promise<SettingsView> {
     const payload = await post<{ settings: SettingsView }>('/settings', { patch })
     return payload.settings

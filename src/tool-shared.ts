@@ -1,10 +1,9 @@
 /** The building blocks every model-facing tool shares: the one redaction path a result crosses, the projection helpers
- * and the result/error vocabulary the kernel renders. Keeping them here stops a third tool from growing a quietly
- * weaker copy of either invariant (everything is redacted; a failure is a structured answer, never a throw). Pure. */
+ * and the result/error vocabulary the kernel renders. Keeping them here stops a tool from growing a quietly weaker
+ * copy of either invariant (everything is redacted; a failure is a structured answer, never a throw). Pure. */
 import { isRemoteGoError, toErrorView, type ErrorView } from './errors.js'
 import type { ConnectLogView } from './service.js'
 import type { DiagnosticsReport } from './diagnostics.js'
-import type { HostRuntime } from './host-runtime.js'
 import type { HostView } from './host-view.js'
 import { redactText } from './redact.js'
 import { messageOf } from './util.js'
@@ -60,7 +59,6 @@ export interface ToolLogger {
   error?: (...args: unknown[]) => void
 }
 export interface ToolExecContext {
-  signal?: AbortSignal // the kernel's cooperative cancellation, forwarded to the remote command
   agent?: unknown // the agent that issued the call; the reveal state is keyed by it
 }
 /** The pre-0.3 gate: evaluated once per step, before the tool batch, where a `false` result hides the tool from
@@ -100,7 +98,6 @@ export interface ToolService {
   snapshot?: () => { hosts?: HostView[] } | null
   diagnose?: (id: string) => Promise<DiagnosticsReport> // the read-only diagnostics checklist
   logView?: (id: string) => ConnectLogView | null // one host's connect-log cursor view
-  runtimes?: Map<string, HostRuntime> // the live runtimes, whose SSH link a command reuses
 }
 export function truncate(text: string, limit: number): string {
   const points = Array.from(text)

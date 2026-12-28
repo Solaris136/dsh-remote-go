@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { LIST_TOOL_NAME, REVEAL_TOOL_NAME, registerHostTools } from '../../dist/src/tools.js'
 import { REPORT_TOOL_NAME } from '../../dist/src/tools-report.js'
-import { EXEC_TOOL_NAME } from '../../dist/src/tools-exec.js'
 import { errors, toErrorView } from '../../dist/src/errors.js'
 
 // ---- fixtures ----------------------------------------------------------------------------------
@@ -178,10 +177,9 @@ function assertMatchesSchema(schema, value, path = 'value') {
   else if (schema.type === 'number') assert.equal(typeof value, 'number', `${path} must be a number`)
   else if (schema.type === 'boolean') assert.equal(typeof value, 'boolean', `${path} must be a boolean`)
 }
-// The three tools the reveal entry unlocks. Every one sits behind the same gate — a scoped source on a 0.3 root
-// registry, a per-step `when` on an older kernel — so a session that never reveals never sees their schemas and cannot
-// call them.
-const GATED_TOOLS = ['remote_hosts_list', 'remote_host_report', 'remote_exec']
+// The two tools the reveal entry unlocks. Both sit behind the same gate — a scoped source on the root registry — so a
+// session that never reveals never sees their schemas and cannot call them.
+const GATED_TOOLS = ['remote_hosts_list', 'remote_host_report']
 /** The credentials, fingerprints and key material that must never appear in a result. */
 const FORBIDDEN = [
   SECRET,
@@ -206,7 +204,7 @@ function assertNoSecrets(value) {
 test('the host list registers with a read-only contract and a working disposer', () => {
   const harness = makeHarness()
   assert.deepEqual([...harness.registered.keys()], [REVEAL_TOOL_NAME], 'only the entry is registered directly')
-  assert.equal(harness.sources.length, 1, 'the three gated tools reach the root through one scoped source')
+  assert.equal(harness.sources.length, 1, 'the two gated tools reach the root through one scoped source')
   assert.deepEqual(harness.injects, [['tools']], 'registration goes through the injected service')
   assert.ok(harness.labels.includes('dsh-remote-go: model tools'))
 
@@ -260,7 +258,7 @@ test('the tool is registered through ctx.inject even when the service is already
   const harness = makeHarness()
   assert.deepEqual(harness.injects, [['tools']])
   assert.equal(harness.registered.size, 1, 'the entry they are reached through')
-  assert.deepEqual(harness.visible(harness.probe), [...GATED_TOOLS, REVEAL_TOOL_NAME], 'plus the three gated tools')
+  assert.deepEqual(harness.visible(harness.probe), [...GATED_TOOLS, REVEAL_TOOL_NAME], 'plus the two gated tools')
 })
 
 test('a tools service that arrives later still gets the tool', () => {
@@ -364,7 +362,7 @@ test('a kernel that refuses the entry costs the entry, never the plugin', () => 
   assert.equal(typeof fiber, 'function')
 })
 
-test('a root registry that refuses the scoped source fails closed instead of exposing the three tools', async () => {
+test('a root registry that refuses the scoped source fails closed instead of exposing the two tools', async () => {
   const warnings = []
   const registered = new Map()
   const ctx = {
@@ -434,7 +432,7 @@ test('an unregister that throws is contained like every other teardown failure',
 
 // ---- on-demand reveal ------------------------------------------------------------------------
 
-test('the scoped source offers the three tools only to an agent that called the entry', async () => {
+test('the scoped source offers the two tools only to an agent that called the entry', async () => {
   const harness = makeHarness()
   const agentA = { id: 'agent_a' }
   const agentB = { id: 'agent_b' }
@@ -446,7 +444,7 @@ test('the scoped source offers the three tools only to an agent that called the 
   const first = await harness.reveal.execute({}, { agent: agentA })
   assert.equal(first.ok, true)
   assert.deepEqual(first.revealed, GATED_TOOLS)
-  assert.deepEqual(first.available, [LIST_TOOL_NAME, REPORT_TOOL_NAME, EXEC_TOOL_NAME, REVEAL_TOOL_NAME])
+  assert.deepEqual(first.available, [LIST_TOOL_NAME, REPORT_TOOL_NAME, REVEAL_TOOL_NAME])
   assert.deepEqual(
     source.getAll(agentA).map((entry) => entry.name),
     [...GATED_TOOLS],
@@ -472,7 +470,7 @@ test('the reveal result renders and survives a hostile value', async () => {
   const harness = makeHarness()
   const value = await harness.reveal.execute({}, { agent: {} })
   const [block] = harness.reveal.output.render({}, value)
-  assert.match(block.text, /已解锁 remote_hosts_list, remote_host_report, remote_exec/)
+  assert.match(block.text, /已解锁 remote_hosts_list, remote_host_report/)
   for (const hostile of [undefined, null, {}, { ok: false, error: { code: 'X', message: 'boom' } }]) {
     const [fallback] = harness.reveal.output.render({}, hostile)
     assert.equal(fallback.type, 'text')

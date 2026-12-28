@@ -108,6 +108,7 @@ export async function makeTestService(overrides = {}) {
     preflight: overrides.preflight ?? (async (_ssh, plan) => plan.targetVersion),
     findForeign: overrides.findForeign ?? (async () => ({ ok: true, processes: [] })),
     stopForeign: overrides.stopForeign ?? (async () => ({ ok: true, alive: [], output: 'STOPPED' })),
+    scanInstances: overrides.scanInstances ?? (async () => ({ ok: true, instances: [] })),
     readRegistry: overrides.readRegistry ?? (async () => null),
     startWeb:
       overrides.startWeb ??

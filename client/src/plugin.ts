@@ -156,7 +156,7 @@ const components = Object.assign(
   { ManageWindow, ConnectWindow, ConnectLog, ConnectProgress, ErrorCard },
   { FingerprintCard, PasswordPrompt, RemoteConflictPrompt, StopRemoteDialog, KeyFilePicker },
   { HostActionDialog },
-  { WizardDialog, DiagnoseDrawer, SettingsModal, DownloadCenter, DownloadProgress },
+  { WizardDialog, DiagnoseDrawer, OrphanCleanupModal, SettingsModal, DownloadCenter, DownloadProgress },
   { StatusDot, Modal, Button, Notice, Toast },
 )
 const __test = Object.assign(

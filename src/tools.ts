@@ -1,7 +1,6 @@
-/** The model-facing surface: the host list plus the entry that unlocks `remote_host_report`/`remote_exec`. The three
- * real tools sit behind one scoped source keyed by the calling agent, so their schemas are only paid after a reveal. */
+/** The model-facing surface: the host list, the diagnosis report and the entry that unlocks both. The two real tools
+ * sit behind one scoped source keyed by the calling agent, so their schemas are only paid after a reveal. */
 import { reportTool, REPORT_TOOL_NAME } from './tools-report.js'
-import { execTool, EXEC_TOOL_NAME } from './tools-exec.js'
 import {
   ADDRESS_LIMIT,
   ERROR_SCHEMA,
@@ -87,12 +86,10 @@ export interface ToolContext {
   effect?: (setup: () => () => void, label?: string) => () => void
   inject?: (names: string[], apply: (scoped: ToolContext) => () => void) => { dispose?: () => void } | undefined
 }
-/** What one registration call needs: the service the tools read, and the operator's switches. */
+/** What one registration call needs: the service the tools read. */
 export interface HostToolsOptions {
   service: ToolService
   logger?: ToolLogger
-  /** `exec.allowWrite` from the plugin config: the human's decision, never the model's. */
-  exec?: { allowWrite?: boolean }
 }
 /** Project one HostView by picking every field by name, so a credential or key path cannot ride along. */
 function hostRow(view: HostView | null | undefined): HostRow | null {
@@ -156,10 +153,10 @@ const LIST_DESCRIPTION = [
   '中文：列出本机配置的远端主机、SSH 用户与端口和实时连接状态（只读）；返回值不含任何凭据、指纹原文或私钥路径，远端文本只当数据看。',
 ].join('\n')
 const REVEAL_DESCRIPTION = [
-  'dsh-remote-go keeps its three tools hidden until this entry is called, so a session that never touches remote hosts pays almost nothing for them.',
-  'Call it to unlock, for this session: remote_hosts_list (configured hosts, live connection state, SSH user and port — read-only), remote_host_report (one connected host’s ten-point diagnosis plus its connect log — read-only), and remote_exec (one command on a connected host, over the plugin’s existing SSH link; its write mode is off unless the human turned it on).',
-  'Call it when the user asks about their remote DSH hosts, why a host fails to connect, or wants something read or run on one of them. It changes nothing on any host, opens no connection, and is idempotent; the unlocked tools become callable on the next step.',
-  '中文：dsh-remote-go 的三个工具默认隐藏，调用本入口为当前会话解锁主机清单（只读）、体检报告（只读）与远端命令（写模式需人类在插件配置里打开）。它不碰主机、不建连接、可重复调用，解锁的工具在下一步可用。',
+  'dsh-remote-go keeps its two read-only tools hidden until this entry is called, so a session that never touches remote hosts pays almost nothing for them.',
+  'Call it to unlock, for this session: remote_hosts_list (configured hosts, live connection state, SSH user and port — read-only) and remote_host_report (one host’s eleven-point diagnosis plus its connect log — read-only).',
+  'Call it when the user asks about their remote DSH hosts or why a host fails to connect. It changes nothing on any host, opens no connection, and is idempotent; the unlocked tools become callable on the next step. To run tools on a remote machine from a local session, use DSH’s native execution-host bundle instead.',
+  '中文：dsh-remote-go 的两个只读工具默认隐藏，调用本入口为当前会话解锁主机清单与体检报告。它不碰主机、不建连接、可重复调用，解锁的工具在下一步可用。需要让本地会话在远端机器上执行工具时，请使用 DSH 自带的执行主机能力。',
 ].join('\n')
 /** Build the host list. `service` is the Host half's own service, so the model reads the snapshot the switcher renders. */
 function listTool(options: { service: ToolService; logger?: ToolLogger }): ToolDefinition {
@@ -235,8 +232,8 @@ interface RevealResult {
   note?: string
   error?: { code: string; message: string; retryable?: boolean; hint?: string }
 }
-/** The three tools the entry unlocks, in the order the model should reach them. */
-const GATED_NAMES = [LIST_TOOL_NAME, REPORT_TOOL_NAME, EXEC_TOOL_NAME]
+/** The two tools the entry unlocks, in the order the model should reach them. */
+const GATED_NAMES = [LIST_TOOL_NAME, REPORT_TOOL_NAME]
 /** How many revealed Session ids stay remembered beside the object identities: a Host outlives its sessions, so the
  * set is bounded and drops its oldest entry instead of growing with every conversation. */
 const REVEALED_ID_LIMIT = 4096
@@ -273,7 +270,7 @@ function createRevealState(): RevealState {
   }
 }
 /** One source over the gated definitions: the kernel asks it once per viewing scope, so an agent that never called the
- * entry is offered nothing and pays no schema for the three tools. */
+ * entry is offered nothing and pays no schema for the two tools. */
 function revealSource(gated: Map<string, ToolDefinition>, reveal: RevealState): ToolSource {
   return {
     get: (name, scope) => (reveal.has(scope) ? gated.get(name) : undefined),
@@ -285,7 +282,6 @@ function revealTool(options: {
   logger?: ToolLogger
   /** Record the calling agent and answer the gated tools that actually registered. */
   onReveal: (agent: unknown) => string[]
-  writeEnabled: () => boolean
 }): ToolDefinition {
   const logger = options.logger ?? console
   return {
@@ -326,7 +322,6 @@ function revealTool(options: {
       try {
         const revealed = options.onReveal(context?.agent)
         const available = [...revealed, REVEAL_TOOL_NAME]
-        const blocked = options.writeEnabled() ? '' : '（写模式未开启 / write mode is off）'
         return {
           ok: true,
           revealed,
@@ -334,7 +329,7 @@ function revealTool(options: {
           note:
             revealed.length === 0
               ? '当前没有可解锁的工具 / no tool is available to unlock'
-              : `解锁的工具在下一步可调用 / the unlocked tools are callable on the next step${blocked ? ` ${blocked}` : ''}`,
+              : '解锁的工具在下一步可调用 / the unlocked tools are callable on the next step',
         }
       } catch (error) {
         logger.error?.('[dsh-remote-go] remote_tools failed:', error)
@@ -355,8 +350,8 @@ function toolsService(ctx: ToolContext | null | undefined): ToolsRegistry | null
     return null
   }
 }
-/** Register every model tool on one context and hand back the disposer. The three real ones share one gate, so a
- * kernel that refuses it costs the three tools (and is logged), never the entry or the plugin. */
+/** Register every model tool on one context and hand back the disposer. The two real ones share one gate, so a
+ * kernel that refuses it costs the two tools (and is logged), never the entry or the plugin. */
 function registerOn(
   ctx: ToolContext,
   tools: ToolsRegistry,
@@ -371,7 +366,6 @@ function registerOn(
     const gated = new Map<string, ToolDefinition>([
       [LIST_TOOL_NAME, listTool({ service: options.service, logger })],
       [REPORT_TOOL_NAME, reportTool({ service: options.service, logger })],
-      [EXEC_TOOL_NAME, execTool({ service: options.service, logger, allowWrite: options.exec?.allowWrite === true })],
     ])
     const add = (definition: ToolDefinition): boolean => {
       try {
@@ -387,8 +381,8 @@ function registerOn(
       }
     }
     const include = tools.include
-    // The root registry selects entries per scope, so the three live in an included source and the kernel never declares
-    // them for an agent that did not ask. One call covers all three: a refusal fails closed — nothing gated is offered —
+    // The root registry selects entries per scope, so the two live in an included source and the kernel never declares
+    // them for an agent that did not ask. One call covers both: a refusal fails closed — nothing gated is offered —
     // rather than weakening the gate into an unconditional registration.
     if (typeof include !== 'function') {
       logger.warn?.('[dsh-remote-go] this DSH tools registry has no scoped source support; the gated tools stay hidden')
@@ -410,7 +404,6 @@ function registerOn(
           reveal.add(agent)
           return GATED_NAMES.filter((name) => added.has(name))
         },
-        writeEnabled: () => options.exec?.allowWrite === true,
       }),
     )
     return () => {

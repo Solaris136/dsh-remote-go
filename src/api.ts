@@ -182,6 +182,11 @@ export function createApi(options: ApiOptions): Api {
       return { ok: true }
     },
     'POST diagnose': async (id) => ({ ok: true, report: await service.diagnose(id) }),
+    'POST orphans': async (id) => ({ ok: true, ...(await service.listOrphans(id)) }),
+    'POST orphans/cleanup': async (id, req) => {
+      const { pids } = await readJson(req)
+      return { ok: true, ...(await service.cleanupOrphans(id, pids)) }
+    },
     'GET open': (id) => ({ ok: true, ...service.openInfo(id) }),
     'POST activate': (id) => {
       service.setActiveHost(id)
@@ -192,7 +197,8 @@ export function createApi(options: ApiOptions): Api {
   function hostHandler(hostPath: string, method: string): { id: string; run: HostAction } | null {
     const segments = hostPath.split('/').filter(Boolean)
     if (segments[0] !== 'hosts' || segments.length < 2) return null
-    const key = segments[2] ? `${method} ${segments[2]}` : method
+    const action = segments.slice(2).join('/')
+    const key = action !== '' ? `${method} ${action}` : method
     if (!Object.hasOwn(HOST_ACTIONS, key)) return null
     let id: string
     try {

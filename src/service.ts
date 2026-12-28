@@ -11,6 +11,12 @@ import { reattachHost } from './connect/reattach.js'
 import { repairTunnel } from './connect/repair.js'
 import { restartHost } from './connect/restart.js'
 import { stopRemoteHost, type StopRemoteResult } from './connect/stop.js'
+import {
+  cleanupOrphanInstances,
+  listOrphanCandidates,
+  type OrphanCleanupResult,
+  type OrphanScanResult,
+} from './connect/orphans.js'
 import { installWatchdog } from './connect/watchdog.js'
 import { diagnoseHost, type DiagnosticsReport } from './diagnostics.js'
 import { errors } from './errors.js'
@@ -29,6 +35,7 @@ import type { KeyFileListing, RawHostEntry, SshDiscovery, StateSnapshot } from '
 import { disconnectHost, shutdownAll, type DisconnectOptions } from './host-lifecycle.js'
 import type { HostRuntime } from './host-runtime.js'
 import type { HostView } from './host-view.js'
+import { layoutForRuntime } from './layout.js'
 import { requireDestination } from './local-download.js'
 import { confirmConflict, confirmHostKey, type ConflictDecision, type FingerprintDecision } from './prompts.js'
 import type { SecretStore } from './secrets.js'
@@ -308,6 +315,48 @@ export class RemoteGoService extends EventEmitter {
     return stopRemoteHost(this.ctx, runtimeOf(this.ctx, id))
   }
 
+  /** List the plugin-owned remote instances of this host's profile + DSH_HOME that are safe to terminate (issue #106). */
+  async listOrphans(id: string): Promise<OrphanScanResult> {
+    await this.init()
+    const runtime = runtimeOf(this.ctx, id)
+    if (runtime.connectPromise || runtime.linkBusy !== null) {
+      throw errors.stopRemoteUnavailable({
+        zh: '这台主机正在执行另一个连接动作，请等它结束后再清理孤儿实例。',
+        en: 'This host is busy with another link action; wait for it to finish before cleaning up orphan instances.',
+      })
+    }
+    if (!runtime.ssh || runtime.ssh.connected !== true) {
+      throw errors.stopRemoteUnavailable({
+        zh: '清理孤儿实例需要一条已连接的 SSH 会话，请先连接这台主机。',
+        en: 'Cleaning up orphan instances needs a live SSH session; connect this host first.',
+      })
+    }
+    const layout = layoutForRuntime(runtime)
+    const profile = runtime.remote.profile ?? this.ctx.settings().bootstrap.profile
+    return listOrphanCandidates(runtime, layout, profile, this.ctx.deps)
+  }
+
+  /** Terminate only the selected, freshly re-validated orphan instances (issue #106). */
+  async cleanupOrphans(id: string, pids: unknown): Promise<OrphanCleanupResult> {
+    await this.init()
+    const runtime = runtimeOf(this.ctx, id)
+    if (runtime.connectPromise || runtime.linkBusy !== null) {
+      throw errors.stopRemoteUnavailable({
+        zh: '这台主机正在执行另一个连接动作，请等它结束后再清理孤儿实例。',
+        en: 'This host is busy with another link action; wait for it to finish before cleaning up orphan instances.',
+      })
+    }
+    if (!runtime.ssh || runtime.ssh.connected !== true) {
+      throw errors.stopRemoteUnavailable({
+        zh: '清理孤儿实例需要一条已连接的 SSH 会话，请先连接这台主机。',
+        en: 'Cleaning up orphan instances needs a live SSH session; connect this host first.',
+      })
+    }
+    const layout = layoutForRuntime(runtime)
+    const profile = runtime.remote.profile ?? this.ctx.settings().bootstrap.profile
+    return cleanupOrphanInstances(runtime, layout, profile, pids, this.ctx.deps)
+  }
+
   async confirmFingerprint(id: string, decision: FingerprintDecision): Promise<{ ok: boolean }> {
     return confirmHostKey(this.ctx, runtimeOf(this.ctx, id), decision)
   }
@@ -351,7 +400,10 @@ export class RemoteGoService extends EventEmitter {
 
   async diagnose(id: string): Promise<DiagnosticsReport> {
     await this.init()
-    return diagnoseHost(runtimeOf(this.ctx, id), { targetVersion: this.localVersion })
+    return diagnoseHost(runtimeOf(this.ctx, id), {
+      targetVersion: this.localVersion,
+      scanInstances: this.ctx.deps.scanInstances,
+    })
   }
 
   async startRemoteDownload(id: string, path: unknown, options: RemoteDownloadOptions = {}): Promise<DownloadJobView> {

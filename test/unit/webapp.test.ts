@@ -788,7 +788,9 @@ test('writeRunRegistry writes a shell-quoted record and reports the acknowledgem
   const written = await writeRunRegistry(ssh, LAYOUT, record)
   assert.deepEqual(written, { ok: true, output: 'REGISTRY-WRITTEN' })
   const command = ssh.calls[0]
-  assert.match(command, /mkdir -p '\/home\/ubuntu\/\.dsh\/remote-go\/run'/)
+  assert.match(command, /DIR='\/home\/ubuntu\/\.dsh\/remote-go\/run\/instances'/)
+  assert.match(command, /mkdir -p "\$DIR"/)
+  assert.match(command, /RUN="\$DIR\/4242\.json"/)
   assert.match(command, /printf '%s\\n' '/)
   // A quote in the home directory must not break out of the single-quoted payload.
   assert.ok(command.includes("/home/o'\\''neil/.dsh"), command)
@@ -925,13 +927,13 @@ test('stopRemoteWeb keeps the run registry when the process does not confirm its
   assert.equal(result.ok, false)
   assert.equal(result.reason, 'alive')
   const script = ssh.calls.find((command) => command.includes('kill -TERM'))
-  // The registry may only be removed after the process is confirmed gone (M4), and only when it names *this* pid.
+  // Only this pid's per-instance file is removed, and only by drop_own_record after the confirmed stop/GONE path (M4).
   assert.equal((script.match(/rm -f "\$RUN"/g) ?? []).length, 1, script)
-  assert.ok(script.indexOf('drop_own_record()') < script.indexOf('rm -f "$RUN"'), script)
-  assert.ok(script.indexOf('"${REC_PID:-}" = "$PID"') < script.indexOf('rm -f "$RUN"'), script)
-  // The ALIVE branch exits before the confirmed-path call, so an unconfirmed stop keeps it.
+  assert.match(script, /RUN="\$DIR\/\$PID\.json"/)
+  assert.ok(script.indexOf('drop_own_record()') < script.indexOf('kill -TERM'), script)
   assert.ok(script.indexOf('echo "ALIVE:$PID"') < script.lastIndexOf('drop_own_record'), script)
-  assert.equal(script.indexOf('ALIVE:'), script.lastIndexOf('ALIVE:'))
+  assert.ok(script.indexOf('echo "STOPPED:$PID"') > script.lastIndexOf('drop_own_record'), script)
+  assert.equal((script.match(/echo "ALIVE:\$PID"/g) ?? []).length, 1, script)
 })
 
 test('a run registry that does not parse still yields the pid it names', async () => {

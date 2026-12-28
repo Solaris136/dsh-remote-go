@@ -125,14 +125,16 @@ export function buildStartScript(
   const version = normalizeVersion(options.version ?? '')
   const profile = options.profile ?? DEFAULT_REMOTE_PROFILE
   const logFile = shellQuote(layout.logFile)
-  const runFile = shellQuote(layout.runFile)
+  const instancesDir = shellQuote(layout.instancesDir)
+  const legacyFile = shellQuote(layout.runFile)
   // `umask 077` keeps the log (which carries the launch URL with its token) private; the run registry is written to
   // a temp file and renamed, so a reader never sees a half-written record. The record also keeps the token when the URL
   // has one the shell can carry verbatim, so adopting it no longer has to read the shared log's last line (issue #103).
+  // Each instance writes its own `run/instances/<pid>.json`, preserving any live record of another pid (issue #106).
   const startedAtPlaceholder = '$(date -u +%Y-%m-%dT%H:%M:%SZ)'
   return `set -eu
 umask 077
-mkdir -p ${shellQuote(layout.logsDir)} ${shellQuote(layout.runDir)} ${shellQuote(layout.stateHome)}
+mkdir -p ${shellQuote(layout.logsDir)} ${instancesDir} ${shellQuote(layout.stateHome)}
 LOG=${logFile}
 : > "$LOG"
 chmod 600 "$LOG" 2>/dev/null || true
@@ -166,9 +168,23 @@ if [ -z "$PORT" ]; then PORT=$(printf '%s' "$LINE" | sed -n 's#.*:\\([0-9][0-9]*
 # outside this allow-list is dropped rather than JSON-escaped by hand (percent-escapes, quotes, backslashes).
 TOKEN=$(printf '%s' "$LINE" | sed -n 's#.*[?&]token=##p' | sed 's#[&#].*##')
 case "$TOKEN" in *[!A-Za-z0-9._~+/=-]*) TOKEN="" ;; esac
-RUN=${runFile}
+PROC_START=""
+if [ -r "/proc/$PID/stat" ]; then
+  PROC_START=$(sed 's/^.*) //' "/proc/$PID/stat" 2>/dev/null | awk '{print $20}')
+fi
+DIR=${instancesDir}
+RUN="$DIR/$PID.json"
+LEGACY=${legacyFile}
+if [ -f "$LEGACY" ]; then
+  OLD_PID=$(sed -n 's/.*"pid":\\([0-9][0-9]*\\).*/\\1/p' "$LEGACY" 2>/dev/null | head -n 1)
+  if [ -n "\${OLD_PID:-}" ] && [ "$OLD_PID" != "$PID" ] && [ ! -f "$DIR/$OLD_PID.json" ]; then
+    mv -f "$LEGACY" "$DIR/$OLD_PID.json" 2>/dev/null || rm -f "$LEGACY"
+  else
+    rm -f "$LEGACY"
+  fi
+fi
 TMP="$RUN.tmp.$$"
-printf '{"pid":%s,"port":%s,"token":"%s","startedAt":"%s","profile":%s,"version":%s,"dshHome":%s,"launch":"${LAUNCH_MARKER}"}\\n' "$PID" "\${PORT:-0}" "$TOKEN" "${startedAtPlaceholder}" ${shellQuote(JSON.stringify(profile))} ${shellQuote(JSON.stringify(version))} ${shellQuote(JSON.stringify(layout.dshHome))} > "$TMP"
+printf '{"pid":%s,"port":%s,"token":"%s","startedAt":"%s","startTime":"%s","profile":%s,"version":%s,"dshHome":%s,"launch":"${LAUNCH_MARKER}","origin":"launch"}\\n' "$PID" "\${PORT:-0}" "$TOKEN" "${startedAtPlaceholder}" "$PROC_START" ${shellQuote(JSON.stringify(profile))} ${shellQuote(JSON.stringify(version))} ${shellQuote(JSON.stringify(layout.dshHome))} > "$TMP"
 mv -f "$TMP" "$RUN"
 echo "DONE:$PID:$PORT"
 `

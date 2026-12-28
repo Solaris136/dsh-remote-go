@@ -183,7 +183,9 @@ test(
         const health = await httpGet(view.remote.localPort, '/api/health')
         assert.match(health.body, /"simulated":true/)
         // The plugin rewrote the run registry on the remote (read back through the real SSH session).
-        const registry = JSON.parse((await runtime.ssh.exec(`cat '/home/sim/.dsh/remote-go/run/web.json'`)).stdout)
+        const registry = JSON.parse(
+          (await runtime.ssh.exec(`cat '/home/sim/.dsh/remote-go/run/instances/${view.remote.pid}.json'`)).stdout,
+        )
         assert.equal(registry.port, view.remote.port)
         assert.equal(registry.pid, view.remote.pid)
         assert.equal(runtime.ssh.connected, true, 'the same SSH session is reused')
@@ -219,7 +221,9 @@ test(
         assert.match(health.body, /"simulated":true/)
 
         // The stale registry was refreshed, so the next connect adopts this instance again.
-        const registry = JSON.parse((await runtime.ssh.exec(`cat '/home/sim/.dsh/remote-go/run/web.json'`)).stdout)
+        const registry = JSON.parse(
+          (await runtime.ssh.exec(`cat '/home/sim/.dsh/remote-go/run/instances/${view.remote.pid}.json'`)).stdout,
+        )
         assert.equal(registry.port, newRemotePort)
         assert.equal(registry.pid, view.remote.pid)
 

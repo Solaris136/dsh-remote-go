@@ -24,6 +24,7 @@ interface ManageWindowProps extends LocaleProps {
   onEditHost?: (host: HostView) => void
   onDeleteHost?: (host: HostView) => void
   onDiagnoseHost?: (host: HostView) => void
+  onOrphansHost?: (host: HostView) => void
   onAcceptFingerprint?: (host: HostView, remember: boolean) => void
   onRejectFingerprint?: (host: HostView) => void
   onRetry?: (host: HostView) => void

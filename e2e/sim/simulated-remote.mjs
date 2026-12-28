@@ -282,6 +282,7 @@ function runRegistryRecord(sim) {
     pid: sim.pid,
     port: sim.remotePort,
     startedAt: '2026-11-11T00:00:00Z',
+    startTime: '50000',
     profile: 'web',
     version: SIM.dshVersion,
     dshHome: SIM.dshHome,
@@ -292,6 +293,10 @@ function runRegistryRecord(sim) {
 }
 // A written registry wins (a re-attach); a stale one models the market restart that re-execs without the launch script.
 const runRegistry = (sim) => JSON.stringify(sim.registryOverride ?? sim.staleRegistry ?? runRegistryRecord(sim))
+function instanceRegistryFor(sim, pid) {
+  if (!sim.started || Number(pid) !== Number(sim.pid)) return null
+  return sim.registryOverride ?? sim.staleRegistry ?? runRegistryRecord(sim)
+}
 async function replaceRemoteWeb(sim) {
   const previous = sim.remoteServer
   const next = await startRemoteWeb(0)
@@ -495,6 +500,42 @@ async function respond(command, sim) {
     sim.authorityHistory = sim.authorityHistory ?? []
     sim.authorityHistory.push({ writer: verdict.record.writer, epoch: verdict.record.epoch })
     return ok('')
+  }
+  // Per-instance registry read (`cat run/instances/<pid>.json`) and the bundled registry read (legacy + instances).
+  const instanceRead = /^cat '([^']*\/run\/instances\/(\d+)\.json)'/.exec(cmd)
+  if (instanceRead && !cmd.includes('@@INSTANCES')) {
+    const record = instanceRegistryFor(sim, instanceRead[2])
+    return ok(record === null ? '' : `${JSON.stringify(record)}\n`)
+  }
+  if (cmd.startsWith("cat '") && cmd.includes("/run/web.json'") && cmd.includes('@@INSTANCES')) {
+    const record = instanceRegistryFor(sim, sim.pid)
+    let out = sim.started ? `${runRegistry(sim)}\n` : ''
+    out += '@@INSTANCES\n'
+    if (record !== null)
+      out += `@@RUN:/home/sim/.dsh/remote-go/run/instances/${sim.pid}.json\n${JSON.stringify(record)}\n@@END\n`
+    return ok(out)
+  }
+  // Live-instance scan (#106): one plugin-owned DSH of this profile/home while the simulated web runs.
+  if (cmd.includes("echo '@@INSTANCE'")) {
+    if (!sim.started || sim.pid === 0) return ok('')
+    const boot = 1700000000
+    const now = boot + 1000
+    const line = [
+      '@@INSTANCE',
+      `PID:${sim.pid}`,
+      'START:50000',
+      'OWNED:1',
+      `HOME:${SIM.dshHome}`,
+      'RSS:204800',
+      'UTIME:100',
+      'STIME:100',
+      'CLK:100',
+      `BOOT:${boot}`,
+      `NOW:${now}`,
+      `CMD:${SIM.managedNodeDir}/bin/npx -y @deepseek-ai/dsh@${SIM.dshVersion} --profile web --no-open --port 0`,
+      '',
+    ].join('\n')
+    return ok(line)
   }
   // Run registry read (registry.js), then the loopback HTTP status (curl first, wget fallback, so not starting with `curl `).
   if (/^cat '[^']*\/run\/web\.json'/.test(cmd)) return ok(sim.started ? `${runRegistry(sim)}\n` : '')

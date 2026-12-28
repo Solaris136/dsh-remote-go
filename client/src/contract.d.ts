@@ -218,6 +218,39 @@ interface DiagnoseReport {
   generatedAt: string
   logs: string[]
 }
+/** One plugin-owned remote DSH instance that the active connection does not use (issue #106). */
+interface OrphanCandidateView {
+  pid: number
+  startedAt: string | null
+  port: number | null
+  version: string | null
+  cpuPercent: number
+  rssKb: number
+  origin: 'launch' | 'reattach' | null
+  registered: boolean
+  owned: boolean
+}
+interface OrphanScanResult {
+  candidates: OrphanCandidateView[]
+}
+interface OrphanCleanupFailure {
+  pid: number
+  reason: string
+}
+interface OrphanCleanupResult {
+  stopped: number[]
+  failed: OrphanCleanupFailure[]
+  candidates: OrphanCandidateView[]
+}
+interface OrphanState {
+  host: HostLike
+  status: 'loading' | 'done' | 'error'
+  candidates: OrphanCandidateView[]
+  error: ErrorView | null
+  busy: boolean
+  result: OrphanCleanupResult | null
+  actionError: ErrorView | null
+}
 /** `POST /hosts/:id/connect`'s request body: the password is one-shot unless remembered. */
 type ConnectRequest = { password?: string; rememberPassword?: boolean }
 /** `POST /hosts/:id/password`'s request body: set the saved password, or clear the record. */
@@ -537,6 +570,8 @@ interface OverlayActionDeps {
   setBusyHostId: (id: string | null) => void
   diagnose: DiagnoseState | null
   setDiagnose: (value: DiagnoseState | null | ((current: DiagnoseState | null) => DiagnoseState | null)) => void
+  orphans: OrphanState | null
+  setOrphans: (value: OrphanState | null | ((current: OrphanState | null) => OrphanState | null)) => void
   pendingDelete: HostLike | null
   setPendingDelete: (value: HostLike | null) => void
   deleting: boolean

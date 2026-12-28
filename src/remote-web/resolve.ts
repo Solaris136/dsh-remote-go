@@ -13,7 +13,14 @@ import {
 import type { SshPort } from '../ssh-port.js'
 import { isLoopbackHost, isPid, shellQuote } from '../util.js'
 import { normalizeVersion } from '../version.js'
-import { LAUNCH_MARKER, isPlainObjectValue, readRunRegistry, registryNamesInstance } from './registry.js'
+import {
+  LAUNCH_MARKER,
+  findInstanceRecord,
+  isPlainObjectValue,
+  readRunRegistries,
+  registryNamesInstance,
+  type RunRegistryRecord,
+} from './registry.js'
 
 const WEB_LINE_RE = /dsh web:\s*(https?:\/\/[^\s]+)/
 
@@ -113,14 +120,27 @@ export async function adoptRemoteWeb(
 ): Promise<AdoptRemoteWebResult> {
   const profile = options.profile ?? DEFAULT_REMOTE_PROFILE
   const absent = (reason: string): AdoptRemoteWebResult => ({ state: 'absent', reason })
-  const registry = await readRunRegistry(ssh, layout)
-  if (registry === null) return absent('no-registry')
+  const records = await readRunRegistries(ssh, layout)
+  if (records.length === 0) return absent('no-registry')
+  const ours = records.filter(
+    (record) =>
+      registryNamesInstance(record, layout, profile, Number(record.pid ?? 0)) && record.launch === LAUNCH_MARKER,
+  )
+  if (ours.length === 0) {
+    const anyOurs = records.some((record) => registryNamesInstance(record, layout, profile, Number(record.pid ?? 0)))
+    return absent(anyOurs ? 'not-carrier' : 'not-ours')
+  }
+  // The newest live matching record is the instance to inspect first; dead records are skipped, never adopted.
+  let registry: RunRegistryRecord | null = null
+  for (const candidate of ours) {
+    const candidatePid = Number(candidate.pid ?? 0)
+    if (await remotePidAlive(ssh, candidatePid)) {
+      registry = candidate
+      break
+    }
+  }
+  if (registry === null) return absent('dead')
   const pid = Number(registry.pid ?? 0)
-  if (!registryNamesInstance(registry, layout, profile, pid)) return absent('not-ours')
-  // Instances from a launch path without the browser-carrier overlay could serve a stuck page: not adoptable.
-  if (registry.launch !== LAUNCH_MARKER) return absent('not-carrier')
-  // `remotePidAlive` already proves the process exists: a failed probe below must not be reported as "no instance".
-  if (!(await remotePidAlive(ssh, pid))) return absent('dead')
   const origin: 'launch' | 'reattach' = registry.origin === 'reattach' ? 'reattach' : 'launch'
   const version =
     typeof registry.version === 'string' && registry.version !== '' ? normalizeVersion(registry.version) : null
@@ -239,18 +259,25 @@ export async function resolveRemoteWeb(
   options: { profile?: string; timeoutMs?: number } = {},
 ): Promise<ResolvedRemoteWeb> {
   const profile = options.profile ?? DEFAULT_REMOTE_PROFILE
-  const registry = await readRunRegistry(ssh, layout)
+  const records = await readRunRegistries(ssh, layout)
+  const ours = records.filter((record) => registryNamesInstance(record, layout, profile, Number(record.pid ?? 0)))
+  const live: RunRegistryRecord[] = []
+  for (const record of ours) {
+    const pid = Number(record.pid ?? 0)
+    if (record.launch === LAUNCH_MARKER && (await remotePidAlive(ssh, pid))) live.push(record)
+  }
   const line = await readWebLineFromLog(ssh, layout)
-  const registryPid = Number(registry?.pid ?? 0)
-  const registryVersion =
-    typeof registry?.version === 'string' && registry.version !== '' ? normalizeVersion(registry.version) : null
-  const alive =
-    registryNamesInstance(registry, layout, profile, registryPid) &&
-    registry?.launch === LAUNCH_MARKER &&
-    (await remotePidAlive(ssh, registryPid))
-  let listeners: number[] | null = null
+  const versionFor = (pid: number): string | null => {
+    const record = findInstanceRecord(ours, layout, profile, pid)
+    return typeof record?.version === 'string' && record.version !== '' ? normalizeVersion(record.version) : null
+  }
+  const listenersByPid = new Map<number, number[]>()
   const listenersOf = async (pid: number): Promise<number[]> => {
-    if (listeners === null) listeners = await remoteListenPorts(ssh, pid)
+    let listeners = listenersByPid.get(pid)
+    if (listeners === undefined) {
+      listeners = await remoteListenPorts(ssh, pid)
+      listenersByPid.set(pid, listeners)
+    }
     return listeners
   }
   let tokenlessPort = 0
@@ -274,7 +301,7 @@ export async function resolveRemoteWeb(
       port,
       token,
       url: line.url,
-      version: proven ?? (pid === registryPid ? registryVersion : null),
+      version: proven ?? versionFor(pid),
       profile,
       dshHome: identity.dshHome,
       source,
@@ -283,9 +310,10 @@ export async function resolveRemoteWeb(
   const rememberFailure = (candidate: ResolvedRemoteWeb | null): void => {
     if (candidate !== null && candidate.ok !== true && firstFailure === null) firstFailure = candidate
   }
-  if (alive) {
+  for (const record of live) {
+    const registryPid = Number(record.pid ?? 0)
     const candidates = [...(await listenersOf(registryPid))]
-    if (isPid(Number(registry?.port ?? 0))) candidates.push(Number(registry.port))
+    if (isPid(Number(record.port ?? 0))) candidates.push(Number(record.port))
     for (const port of [...new Set(candidates.filter((value) => isPid(value) && value <= 65535))]) {
       if (!isUiUp(await remoteHttpStatus(ssh, port))) continue
       const owner = await remotePortOwnerPid(ssh, port)
@@ -297,7 +325,13 @@ export async function resolveRemoteWeb(
   }
   if (line !== null && isPid(line.port) && isUiUp(await remoteHttpStatus(ssh, line.port))) {
     let pid = 0
-    if (alive && (await listenersOf(registryPid)).includes(line.port)) pid = registryPid
+    for (const record of live) {
+      const registryPid = Number(record.pid ?? 0)
+      if ((await listenersOf(registryPid)).includes(line.port)) {
+        pid = registryPid
+        break
+      }
+    }
     if (!isPid(pid)) pid = await remotePortOwnerPid(ssh, line.port)
     if (isPid(pid)) {
       const candidate = await take(pid, line.port, 'log')
@@ -307,7 +341,8 @@ export async function resolveRemoteWeb(
       firstFailure = { ok: false, reason: 'pid-unknown' }
     }
   }
-  const scanned = await findForeignDshProcesses(ssh, { ignorePids: alive ? [registryPid] : [] })
+  const alive = live.length > 0
+  const scanned = await findForeignDshProcesses(ssh, { ignorePids: live.map((record) => Number(record.pid)) })
   if (scanned.ok === true) {
     for (const process of scanned.processes) {
       if (!commandMatchesProfile(process.command, profile)) continue

@@ -12,6 +12,9 @@ export interface RemoteLayout {
   logFile: string
   runDir: string
   runFile: string
+  /** Per-instance records live here: `run/instances/<pid>.json` (issue #106). `runFile` stays readable as the legacy
+   * single-record location and is migrated on the next write. */
+  instancesDir: string
 }
 
 export function remoteLayout(home: unknown): RemoteLayout {
@@ -33,7 +36,13 @@ export function remoteLayout(home: unknown): RemoteLayout {
     logFile: `${root}/logs/web.log`,
     runDir: `${root}/run`,
     runFile: `${root}/run/web.json`,
+    instancesDir: `${root}/run/instances`,
   }
+}
+
+/** One per-instance registry file: every instance keeps its own record so a new launch cannot clobber a live one. */
+export function instanceRegistryFile(layout: RemoteLayout, pid: number): string {
+  return `${layout.instancesDir}/${pid}.json`
 }
 
 export function layoutForRuntime(

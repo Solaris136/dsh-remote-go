@@ -7,6 +7,26 @@
 本文件记录用户可感知的变更，格式遵循 [Keep a Changelog 1.1.0](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)，日期为 `YYYY-MM-DD`。
 
+## [Unreleased]
+
+## [0.5.0] - 2026-12-28
+
+适配 DSH 0.4：最低版本抬到 `0.4.0-rc.1`，移除已被官方 SSH 执行主机覆盖的 `remote_exec`，保留的两个模型工具只读。**DSH 0.3 支持与 `remote_exec` 移除是破坏性变更，因此次版本号升到 0.5.0。**
+
+### 新增
+
+- **多实例远端注册表（#106）**：远端记录从单文件 `run/web.json` 改为每实例一条 `run/instances/<pid>.json`，临时文件 + rename 原子写入，新实例只写自己的 pid 文件、不再覆盖仍存活的旧记录；旧 `run/web.json` 仍可读取并在下一次写入时迁移为该 pid 的记录。记录保存 pid / port / token / startedAt / startTime / origin，所有权、接管与停止都按 pid 查找对应记录。
+- **「清理孤儿实例」入口（#106）**：已连接主机的卡片新增「清理孤儿实例」。按 profile + `DSH_HOME` 扫描 `/proc` 并与注册表比对，逐条给出 pid、启动时间、端口、版本、CPU、RSS 与来源；勾选后显式终止所选实例。只列出带 `DSH_REMOTE_GO_OWNED` 标记（#97）或仍与有效注册表记录匹配的插件实例；当前连接 / 刚启动的实例、`alongside` 保留的实例、未带标记的手工实例以及 pid 已被复用的记录不会被触碰。终止前会重新扫描并把期望的 `/proc` 启动时刻传给停止脚本复核，只清理确认停止的 pid 文件。
+- **诊断新增「远端 DSH 存活实例」**：在已连接的 SSH 会话上统计同 profile + `DSH_HOME` 的存活实例数量与端口，超过 1 个时标记为失败，用于发现「越连越多」的趋势。
+- 新增 API `POST /hosts/:id/orphans` 与 `POST /hosts/:id/orphans/cleanup`；`API_VERSION` 升到 `2.14`（只增接口与字段）。
+
+### 变更
+
+- **最低 DSH 为 0.4.0-rc.1**：`engines.dsh` 改为 `>=0.4.0-rc.1 <0.5.0`，`MIN_DSH_VERSION` 与 CI 的 `newest` 固定版本同步到 `0.4.0-rc.1`；DSH 0.3 不再受支持。
+- **`remote_exec` 与写模式配置移除**：DSH 0.4 官方执行主机 bundle（`@deepseek-ai/dsh-client-ui-exec-host`，含 `dsh-exec-host-ssh` 与 `dsh-exec-host-ssh-config`）已经覆盖本地会话经 SSH 在远端执行 read/write/edit/bash/glob/grep/skill 与传输文件；插件删除 `remote_exec`、只读命令允许列表与 `exec.allowWrite` 配置，不再提供任何写远端或执行命令的模型入口。保留 `remote_hosts_list` / `remote_host_report` 两个只读工具，仍由 `remote_tools` 按会话解锁。
+- 远端 DSH 诊断检查从 10 项增至 11 项（新增 `live-instances`，位于 `remote-version` 之后）。
+- 开发依赖更新：`@types/node`、`@types/react`、`js-yaml`、`prettier`、`puppeteer-core` 随 Dependabot 升级（#110 / #111 / #113 / #114）；`ssh2` 升到 2.0.0 并重建 `vendor/` 产物（#115）。
+
 ## [0.4.0] - 2026-12-13
 
 把 DSH 0.3 已经提供的四块能力接回来，最低版本随之抬到 0.3.0-rc.1：路由鉴权、存储域、OpenSSH 有效配置与模型工具的边界。**0.2 支持移除是破坏性变更，因此主版本升到 0.4.0。**
@@ -527,7 +547,8 @@
   命令模板，下载校验 SHA-256。
 - **脱敏**：诊断导出默认屏蔽 token、密码、私钥与家目录。
 
-[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Solaris136/dsh-remote-go/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.4.0
 [0.3.5]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.5
 [0.3.4]: https://github.com/Solaris136/dsh-remote-go/releases/tag/v0.3.4

@@ -16,6 +16,7 @@ import { createConnectProgress } from './connect-progress.js'
 import { loadLocalSshMaterial } from './local-ssh.js'
 import { ensureRemoteNode } from './node-runtime.js'
 import { probeRemote } from './probe.js'
+import { scanLiveInstances } from './remote-web/instances.js'
 import {
   exchangeTokenOverTunnel,
   findForeignDshProcesses,
@@ -24,7 +25,7 @@ import {
   stopForeignDshProcesses,
   waitForRemoteUi,
 } from './remote-proc.js'
-import { clearRunRegistry, readRunRegistry, writeRunRegistry } from './remote-web/registry.js'
+import { clearRunRegistry, readRunRegistries, writeRunRegistry } from './remote-web/registry.js'
 import { adoptRemoteWeb, resolveRemoteWeb } from './remote-web/resolve.js'
 import { startRemoteWeb } from './remote-web/start.js'
 import { stopRemoteWeb } from './remote-web/stop.js'
@@ -62,7 +63,8 @@ export interface ServiceDeps {
   processIdentity: typeof remoteProcessIdentity
   findForeign: typeof findForeignDshProcesses
   stopForeign: typeof stopForeignDshProcesses
-  readRegistry: typeof readRunRegistry
+  scanInstances: typeof scanLiveInstances
+  readRegistry: typeof readRunRegistries
   loadSshMaterial: typeof loadLocalSshMaterial
 }
 
@@ -142,6 +144,7 @@ export type RemoteWebPorts = Pick<
   | 'remoteStatus'
   | 'findForeign'
   | 'stopForeign'
+  | 'scanInstances'
   | 'readRegistry'
 >
 export interface RemoteDeps {
@@ -243,7 +246,8 @@ export function createCtx(options: ServiceOptions, hooks: ServiceHooks): Ctx {
     processIdentity: options.processIdentity ?? remoteProcessIdentity,
     findForeign: options.findForeign ?? findForeignDshProcesses,
     stopForeign: options.stopForeign ?? stopForeignDshProcesses,
-    readRegistry: options.readRegistry ?? readRunRegistry,
+    scanInstances: options.scanInstances ?? scanLiveInstances,
+    readRegistry: options.readRegistry ?? readRunRegistries,
     loadSshMaterial: options.loadSshMaterial ?? loadLocalSshMaterial,
   }
   const progress: ConnectProgress = createConnectProgress({

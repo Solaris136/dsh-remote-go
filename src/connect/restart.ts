@@ -5,7 +5,7 @@ import { errors, toErrorView } from '../errors.js'
 import { closeTunnel, endLinkWork, isLinkWorkCurrent } from '../host-lifecycle.js'
 import type { HostRuntime } from '../host-runtime.js'
 import { layoutForRuntime } from '../layout.js'
-import { buildRunRegistryRecord, registryNamesInstance } from '../remote-web/registry.js'
+import { buildRunRegistryRecord, findInstanceRecord } from '../remote-web/registry.js'
 import { commandMatchesProfile } from '../remote-web/resolve.js'
 import { dispatch, scopeFactsFor } from '../runtime/dispatch.js'
 import { createRuntimeEffects } from '../runtime/effects.js'
@@ -62,9 +62,10 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
     log('info', `restart requested (pid=${runtime.remote.pid ?? 'unknown'}, remote port=${previousPort ?? 'unknown'})`)
     // Stopping needs two independent proofs: the registry names this connection's pid, and this connection launched it
     // with the same /proc id. A pid a re-attach found, or one kept alongside, is hosted, never killed.
-    const registry = await readRegistryQuietly(ctx, runtime, layout)
+    const registries = await readRegistryQuietly(ctx, runtime, layout)
     const managedPid = Number(runtime.remote.pid ?? 0)
-    if (registryNamesInstance(registry, layout, profile, managedPid)) {
+    const registry = findInstanceRecord(registries, layout, profile, managedPid)
+    if (registry !== null) {
       const verdict = await proveOwnership(ctx, runtime, {
         ...OWNERSHIP_OPTIONS.restart,
         pid: managedPid,
@@ -172,6 +173,7 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
       profile,
       dshHome: layout.dshHome,
       startedAt: webInfo.startedAt,
+      startTime: runtime.launched instanceof Map ? runtime.launched.get(webInfo.pid)?.startTime : undefined,
     })
     const written = await ctx.deps.writeRegistry(runtime.ssh, layout, record)
     if (written.ok === true) log('info', `restart: run registry refreshed (pid ${record.pid}, port ${record.port})`)

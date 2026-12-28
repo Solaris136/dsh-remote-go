@@ -411,10 +411,10 @@ apiTest('SSH alias discovery reads the local config through the service', async 
 apiTest(
   'settings and local-version endpoints update the snapshot',
   async (api, service) => {
-    const version = await post(api.base, '/local-version', { version: '0.2.2-rc.3' })
+    const version = await post(api.base, '/local-version', { version: '0.4.0-rc.1' })
     assert.equal(version.status, 200)
     assert.equal(version.json.accepted, true)
-    assert.equal(service.snapshot().hostVersion, '0.2.2-rc.3')
+    assert.equal(service.snapshot().hostVersion, '0.4.0-rc.1')
     const settings = await post(api.base, '/settings', { patch: { defaultPort: 2200, language: 'zh' } })
     assert.equal(settings.status, 200)
     assert.equal(settings.json.settings.defaultPort, 2200)
@@ -478,8 +478,8 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // The contract version moves with the contract (docs/api.md): v2.13 adds the stale-instance decision.
-  assert.equal(result.json.apiVersion, '2.13')
+  // The contract version moves with the contract (docs/api.md): v2.14 adds orphan scanning/cleanup and the live-instances row.
+  assert.equal(result.json.apiVersion, '2.14')
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
 
@@ -589,7 +589,7 @@ apiTest('a client-chosen host id is never adopted, an existing one still updates
 
 test('POST /local-version only backfills a missing version and refuses one below the floor', async () => {
   // Two services in one case: one that already knows its version, one that is still missing it.
-  const known = await makeTestService({ localVersion: '0.2.2-rc.3' })
+  const known = await makeTestService({ localVersion: '0.4.0-rc.1' })
   const knownApi = await startApi(known.service)
   const missing = await makeTestService({ localVersion: null })
   const missingApi = await startApi(missing.service)
@@ -597,14 +597,14 @@ test('POST /local-version only backfills a missing version and refuses one below
     const ignored = await post(knownApi.base, '/local-version', { version: '9.9.9' })
     assert.equal(ignored.status, 200)
     assert.equal(ignored.json.accepted, false)
-    assert.equal(known.service.snapshot().hostVersion, '0.2.2-rc.3')
+    assert.equal(known.service.snapshot().hostVersion, '0.4.0-rc.1')
     const tooOld = await post(missingApi.base, '/local-version', { version: '0.1.0' })
     assert.equal(tooOld.status, 400)
     assert.equal(tooOld.json.error.code, 'invalid-input')
     assert.equal(missing.service.snapshot().hostVersion, null)
-    const accepted = await post(missingApi.base, '/local-version', { version: '0.2.2-rc.3' })
+    const accepted = await post(missingApi.base, '/local-version', { version: '0.4.0-rc.1' })
     assert.equal(accepted.json.accepted, true)
-    assert.equal(missing.service.snapshot().hostVersion, '0.2.2-rc.3')
+    assert.equal(missing.service.snapshot().hostVersion, '0.4.0-rc.1')
   } finally {
     await knownApi.close()
     await known.service.shutdown()
@@ -746,6 +746,61 @@ test('a successful write clears the corruption flag instead of warning forever',
     assert.equal(service.store.hostsCorrupt, false)
     assert.equal(service.snapshot().storeCorrupt, false)
   } finally {
+    await service.shutdown()
+  }
+})
+
+test('POST /hosts/:id/orphans lists candidates and POST /orphans/cleanup terminates only the selected safe pids', async () => {
+  const candidate = {
+    pid: 777,
+    startTime: '10000',
+    startedAt: new Date(1700000100000).toISOString(),
+    owned: true,
+    dshHome: '/home/ubuntu/.dsh',
+    command: 'dsh --profile web',
+    cpuPercent: 1.5,
+    rssKb: 102400,
+    profile: 'web',
+    registered: false,
+    recordReused: false,
+    origin: null,
+    port: 38123,
+    version: '0.4.0',
+  }
+  const instances = [candidate]
+  const stopped = []
+  const { service } = await makeTestService({
+    scanInstances: async () => ({ ok: true, instances: instances.slice() }),
+    stopWeb: async (_ssh, _layout, options) => {
+      stopped.push(options)
+      const index = instances.findIndex((item) => item.pid === options.pid)
+      if (index >= 0) instances.splice(index, 1)
+      return { ok: true, output: 'STOPPED' }
+    },
+  })
+  const api = await startApi(service)
+  try {
+    const host = await createHost(service)
+    await post(api.base, `/hosts/${host.id}/connect`)
+    await waitFor(() => service.snapshot().hosts[0].status === 'connected')
+    const listed = await post(api.base, `/hosts/${host.id}/orphans`)
+    assert.equal(listed.status, 200)
+    assert.equal(listed.json.ok, true)
+    assert.deepEqual(
+      listed.json.candidates.map((item) => item.pid),
+      [777],
+    )
+    assert.equal(listed.json.candidates[0].startTime, undefined, 'the kernel identity stays server-side')
+    const bad = await post(api.base, `/hosts/${host.id}/orphans/cleanup`, { pids: [] })
+    assertRefusal(bad, 400, 'invalid-input')
+    const cleaned = await post(api.base, `/hosts/${host.id}/orphans/cleanup`, { pids: [777, 4242] })
+    assert.equal(cleaned.status, 200)
+    assert.deepEqual(cleaned.json.stopped, [777])
+    assert.deepEqual(cleaned.json.failed, [{ pid: 4242, reason: 'not-candidate' }])
+    assert.deepEqual(cleaned.json.candidates, [])
+    assert.deepEqual(stopped, [{ pid: 777, expectedStartTime: '10000' }])
+  } finally {
+    await api.close()
     await service.shutdown()
   }
 })

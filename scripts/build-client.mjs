@@ -46,6 +46,7 @@ const SOURCES = [
   'wizard-draft',
   'wizard',
   'diagnostics',
+  'orphans',
   'settings',
   'prompts',
   'toast',

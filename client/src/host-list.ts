@@ -42,6 +42,7 @@ interface HostCardProps extends LocaleProps {
   onEdit?: (host: Partial<HostView>) => void
   onDelete?: (host: Partial<HostView>) => void
   onDiagnose?: (host: Partial<HostView>) => void
+  onOrphans?: (host: Partial<HostView>) => void
 }
 
 function HostCard(props: HostCardProps) {
@@ -67,6 +68,7 @@ function HostCard(props: HostCardProps) {
   const recoverable = host.status === 'error' && host.error !== null && host.error.code === 'remote-unreachable'
   const restartAvailable = host.status === 'connected' || restarting || recoverable
   const stopAvailable = host.status === 'connected' || restarting || stopping || recoverable
+  const orphansAvailable = stopAvailable
   const parity = host.versionParity || null
   const parityText = parity
     ? resolveText(parity.message, locale) ||
@@ -177,6 +179,7 @@ function HostCard(props: HostCardProps) {
           'danger',
         )
       : null,
+    orphansAvailable ? ghost('host-orphans', t('cardOrphans'), props.onOrphans, linkBusy) : null,
     meta.retry === true ? ghost('host-reconnect', t('cardReconnect'), props.onReconnect, busy) : null,
     endActions,
   )
@@ -211,6 +214,7 @@ interface HostListViewProps extends LocaleProps {
   onEditHost?: (host: Partial<HostView>) => void
   onDeleteHost?: (host: Partial<HostView>) => void
   onDiagnoseHost?: (host: Partial<HostView>) => void
+  onOrphansHost?: (host: Partial<HostView>) => void
 }
 
 function HostListView(props: HostListViewProps) {
@@ -242,6 +246,7 @@ function HostListView(props: HostListViewProps) {
       onEdit: props.onEditHost,
       onDelete: props.onDeleteHost,
       onDiagnose: props.onDiagnoseHost,
+      onOrphans: props.onOrphansHost,
     })
   const list = h('ul', { className: 'drg-host-list', 'data-testid': 'host-list' }, visibleHosts.map(card))
   const summary = box(

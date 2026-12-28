@@ -4,7 +4,17 @@
 function createOverlayActions(deps: OverlayActionDeps) {
   const { props, t, locale, notify, errorMessage, remote, downloadJobsRef, setDownloadJobs, downloadPolls } = deps
   const { downloadRemoval, downloadHandlerRef, target, setTarget, setManageOpen, setManageView } = deps
-  const { setConnectHostId, setRemoteUrl, setBusyHostId, diagnose, setDiagnose, pendingDelete, setPendingDelete } = deps
+  const {
+    setConnectHostId,
+    setRemoteUrl,
+    setBusyHostId,
+    diagnose,
+    setDiagnose,
+    orphans,
+    setOrphans,
+    pendingDelete,
+    setPendingDelete,
+  } = deps
   const { deleting, setDeleting, deleteArmed, setDeleteArmed, setPasswordPrompt, setConflictBusy, setFingerprintBusy } =
     deps
   const { hostsRef, pendingSwitch, pendingIntent } = deps
@@ -360,6 +370,49 @@ function createOverlayActions(deps: OverlayActionDeps) {
     if (diagnose && diagnose.host) runDiagnose(diagnose.host)
   }
 
+  /** Open the orphan-instance list for one host (issue #106); only a live SSH session can scan it. */
+  const runOrphans = (host: HostLike) => {
+    if (!host || !host.id) return
+    const id = host.id
+    const mine = (current: OrphanState | null) => current && current.host && current.host.id === id
+    setOrphans({ host, status: 'loading', candidates: [], error: null, busy: false, result: null, actionError: null })
+    api.listOrphans(id).then(
+      (payload) =>
+        setOrphans((current) =>
+          mine(current) ? { ...current, status: 'done', candidates: payload.candidates, error: null } : current,
+        ),
+      (error) =>
+        setOrphans((current) => (mine(current) ? { ...current, status: 'error', error: toErrorView(error) } : current)),
+    )
+  }
+  const rerunOrphans = () => {
+    if (orphans && orphans.host) runOrphans(orphans.host)
+  }
+  /** Terminate only the selected candidates; the Host re-scans and re-checks each pid before signalling. */
+  const cleanupOrphans = (host: HostLike, pids: number[]) => {
+    if (!host || !host.id || !Array.isArray(pids) || pids.length === 0) return
+    const id = host.id
+    const mine = (current: OrphanState | null) => current && current.host && current.host.id === id
+    setOrphans((current) => (mine(current) ? { ...current, busy: true, actionError: null } : current))
+    api.cleanupOrphans(id, pids).then(
+      (result) => {
+        setOrphans((current) =>
+          mine(current) ? { ...current, busy: false, result, candidates: result.candidates } : current,
+        )
+        if (result.stopped.length > 0)
+          notify(
+            t('orphanCleanupDone', { count: String(result.stopped.length) }),
+            result.failed.length > 0 ? 'warn' : 'success',
+          )
+      },
+      (error) => {
+        const view = toErrorView(error)
+        setOrphans((current) => (mine(current) ? { ...current, busy: false, actionError: view } : current))
+        notify(errorMessage(error), 'error')
+      },
+    )
+  }
+
   const confirmDeleteHost = () => {
     if (!pendingDelete || deleting) return
     // A connecting host has live link work: a second click makes the user read the warning instead of losing the link.
@@ -419,6 +472,9 @@ function createOverlayActions(deps: OverlayActionDeps) {
     resolveConflict,
     runDiagnose,
     rerunDiagnose,
+    runOrphans,
+    rerunOrphans,
+    cleanupOrphans,
     confirmDeleteHost,
     saveSettings,
     answerFingerprint,
