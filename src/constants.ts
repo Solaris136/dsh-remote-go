@@ -11,8 +11,8 @@ export const PLUGIN_ID = 'dsh-remote-go'
 /** Environment marker every DSH process this plugin launches carries, so the foreign-process scan can tell the
  * plugin's own npx launch apart from a manual `dsh` (issue #97). It is inherited through npx into the final node. */
 export const REMOTE_OWNED_ENV = 'DSH_REMOTE_GO_OWNED'
-export const PLUGIN_VERSION = '0.4.0'
-export const MIN_DSH_VERSION = '0.2.2-rc.3'
+export const PLUGIN_VERSION = '0.5.0'
+export const MIN_DSH_VERSION = '0.4.0-rc.1'
 /** The Host ↔ Client contract (docs/api.md): 2.14 adds the per-pid multi-instance registry, the two orphan
  * endpoints (`POST /hosts/:id/orphans` and `/orphans/cleanup`) and the `live-instances` diagnostic row without
  * removing anything (issue #106). */

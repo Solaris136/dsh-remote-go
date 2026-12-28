@@ -4,7 +4,7 @@
 
 **English** — Open a remote DSH from your local DSH over SSH: one host switcher, the remote UI in the whole window, a plugin-managed Node + npx runtime pinned to the local version, and data kept in the remote `~/.dsh`.
 
-[![CI](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml) [![CodeQL](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](#远端要求) [![DSH](https://img.shields.io/badge/dsh-%3E%3D0.3.0--rc.1%20%3C0.4.0-blueviolet.svg)](#远端要求)
+[![CI](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/ci.yml) [![CodeQL](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Solaris136/dsh-remote-go/actions/workflows/codeql.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](#远端要求) [![DSH](https://img.shields.io/badge/dsh-%3E%3D0.4.0--rc.1%20%3C0.5.0-blueviolet.svg)](#远端要求)
 
 ## 它做什么
 
@@ -17,11 +17,11 @@
 - **弱网也能自己缓过来**：SSH keepalive 容忍约 60 秒的停顿；探活要连续三次失败才判定远端不可用；自动重连在快速退避预算用尽后继续每约 30 秒试一次、最长 10 分钟，连接窗口会显示「链路仍未恢复，N 秒后继续重试」；远端自重启的重挂若因网络问题失败，也会自动重拨，不用手动点「重连」。
 - **孤儿实例清理与存活实例诊断**：远端注册表改为每实例一条 `run/instances/<pid>.json`（原子写入，新实例不会覆盖仍存活的旧记录），并记录 pid / port / token / startedAt / startTime / origin。主机卡片上的「清理孤儿实例」按 profile + `DSH_HOME` 比对注册表与 `/proc`/`ps`，逐条列出 pid、启动时间、端口、版本、CPU 与 RSS，勾选后显式终止；正在使用的实例、`alongside` 保留的实例、未带本插件 `DSH_REMOTE_GO_OWNED` 标记且不在注册表里的手工实例，以及 pid 已被复用的记录都不会被触碰。连接诊断新增「远端 DSH 存活实例」一项，显示同 profile + `DSH_HOME` 的存活计数与端口。
 - **远端文件下载**：远端 Files 面板右键文件「下载」、右键文件夹「下载到本地」，Host 用同一条 SSH/SFTP 连接流式写入本地目录；不打包 ZIP、不限大小或数量，重名自动加 ` (2)`，保存位置限本机用户主目录。
-- **给本地 AI 会话用主机**：注册三个模型工具——只读的 `remote_hosts_list`（清单、连接状态、SSH 用户与端口）、`remote_host_report`（单台主机的十一项体检 + 连接日志）、`remote_exec`（在已连接主机上跑一条命令，复用插件已有的 SSH 会话）。三个工具默认全部隐藏，只注入解锁入口 `remote_tools`；调用后按会话解锁并在下一步可用。返回值不含密码、token、指纹原文或私钥路径，`remote_exec` 的写模式默认关闭，需在插件配置里显式打开。`remote_exec` 已标为 **legacy**：只保留现有能力，不再扩展。
+- **给本地 AI 会话用主机**：注册两个只读模型工具——`remote_hosts_list`（清单、连接状态、SSH 用户与端口）与 `remote_host_report`（单台主机的十一项体检 + 连接日志）。两个工具默认隐藏，只注入解锁入口 `remote_tools`；调用后按会话解锁并在下一步可用。返回值不含密码、token、指纹原文或私钥路径。
 
 ### 与 DSH 原生执行主机的关系
 
-DSH 0.3 自带的 **execution host**（`@deepseek-ai/dsh-client-ui-exec-host`，shipped profile 默认关闭）让**本地会话**把 read/write/edit/bash/glob/grep/skill 放到远端机器执行，文件树、终端和 diff 仍留在本机。本插件做的是另一件事：把**远端整套 DSH** 打开在窗口里，远端的插件、会话、凭据与终端都属于远端。只需要“本地 AI 用远端机器”时，启用官方 Host bundle 即可，不必使用本插件的三个模型工具；需要“用远端那套 DSH”时，用本插件。
+DSH 0.4 的官方 **执行主机** bundle（`@deepseek-ai/dsh-client-ui-exec-host`，随附 profile 默认关闭）包含 `dsh-exec-host-ssh` 与 `dsh-exec-host-ssh-config`：它发现 `~/.ssh/config` 里的具体别名，让**本地会话**经 OpenSSH 在远端执行 read/write/edit/bash/glob/grep/skill 并传输文件，文件树、终端和 diff 仍留在本机。0.5.0 因此移除了插件自己的 `remote_exec` 与写模式开关。只需要“本地 AI 用远端机器”时，直接启用这个 bundle 即可；本插件做的是另一件事：把**远端整套 DSH** 打开在窗口里，远端的插件、会话、凭据与终端都属于远端。剩下的 `remote_hosts_list` / `remote_host_report` 只读插件自己管理的主机与连接状态。
 
 ## 安装
 
@@ -48,7 +48,7 @@ dsh plugin --profile web add dsh-remote-go
 | 磁盘 | 约 400 MB 可用空间 |
 | 命令 | `curl` 或 `wget`（下载 Node、探活界面） |
 | 运行时 | glibc ≥ 2.28；musl（如 Alpine）会明确失败 |
-| 本机 | DSH `>=0.3.0-rc.1 <0.4.0`（0.3.0-rc.1 起、0.4.0 前）、Node ≥ 24 |
+| 本机 | DSH `>=0.4.0-rc.1 <0.5.0`（0.4.0-rc.1 起、0.5.0 前）、Node ≥ 24 |
 
 - 首次连接把 Node 解压到 `~/.dsh/remote-go/node`，并把 `@deepseek-ai/dsh@<本机版本>` 装进远端 npx 缓存，之后走缓存；本机版本必须已发布到 npm。
 - 远端 `~/.dsh` 就是该用户自己的 DSH 主目录，插件不复制、不隔离；插件自己的文件固定在 `~/.dsh/remote-go/`（日志、run registry、托管 Node、下载暂存）。`profile` 默认 `web`，可在设置里改。
@@ -65,7 +65,7 @@ dsh plugin --profile web add dsh-remote-go
 - 远端仅支持 Linux；Node 与 npm 包都要在线下载，没有离线包，也没有系统 Node 兜底。
 - 远端界面只能整窗接管，同一时间只显示一台远端；页面经 `file://` 加载且没有桌面桥时无法呈现。
 - 不修改远端 DSH 的配置、插件、凭据与会话，也不迁移旧状态目录；远端已有手工启动的 DSH 时，连接会暂停并让你选择停止它、保留它另起一个，或取消。
-- 主机管理（增删改、连接、断开）仍只在界面里；`remote_exec` 是 legacy 的唯一命令入口，写模式默认关闭，要在插件配置里显式打开 `exec.allowWrite` 并在每次调用传 `confirm: true`。
+- 主机管理（增删改、连接、断开）仍只在界面里；只读模型工具只覆盖插件自己的主机清单与连接诊断，在远端执行命令或编辑文件请启用 DSH 0.4 的官方执行主机 bundle（`@deepseek-ai/dsh-client-ui-exec-host`）。
 - 浏览器端依赖远端页面使用相对路径；第三方插件硬编码根路径资源时，可能只在桌面端完整可用。
 - 刷新本地页面后需要重新点主机条接管（远端任务不受影响）；改 Host 代码要重启本地 DSH，Client 半端随页面刷新加载。
 
