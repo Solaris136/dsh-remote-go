@@ -411,10 +411,10 @@ apiTest('SSH alias discovery reads the local config through the service', async 
 apiTest(
   'settings and local-version endpoints update the snapshot',
   async (api, service) => {
-    const version = await post(api.base, '/local-version', { version: '0.2.2-rc.3' })
+    const version = await post(api.base, '/local-version', { version: '0.4.0-rc.1' })
     assert.equal(version.status, 200)
     assert.equal(version.json.accepted, true)
-    assert.equal(service.snapshot().hostVersion, '0.2.2-rc.3')
+    assert.equal(service.snapshot().hostVersion, '0.4.0-rc.1')
     const settings = await post(api.base, '/settings', { patch: { defaultPort: 2200, language: 'zh' } })
     assert.equal(settings.status, 200)
     assert.equal(settings.json.settings.defaultPort, 2200)
@@ -589,7 +589,7 @@ apiTest('a client-chosen host id is never adopted, an existing one still updates
 
 test('POST /local-version only backfills a missing version and refuses one below the floor', async () => {
   // Two services in one case: one that already knows its version, one that is still missing it.
-  const known = await makeTestService({ localVersion: '0.2.2-rc.3' })
+  const known = await makeTestService({ localVersion: '0.4.0-rc.1' })
   const knownApi = await startApi(known.service)
   const missing = await makeTestService({ localVersion: null })
   const missingApi = await startApi(missing.service)
@@ -597,14 +597,14 @@ test('POST /local-version only backfills a missing version and refuses one below
     const ignored = await post(knownApi.base, '/local-version', { version: '9.9.9' })
     assert.equal(ignored.status, 200)
     assert.equal(ignored.json.accepted, false)
-    assert.equal(known.service.snapshot().hostVersion, '0.2.2-rc.3')
+    assert.equal(known.service.snapshot().hostVersion, '0.4.0-rc.1')
     const tooOld = await post(missingApi.base, '/local-version', { version: '0.1.0' })
     assert.equal(tooOld.status, 400)
     assert.equal(tooOld.json.error.code, 'invalid-input')
     assert.equal(missing.service.snapshot().hostVersion, null)
-    const accepted = await post(missingApi.base, '/local-version', { version: '0.2.2-rc.3' })
+    const accepted = await post(missingApi.base, '/local-version', { version: '0.4.0-rc.1' })
     assert.equal(accepted.json.accepted, true)
-    assert.equal(missing.service.snapshot().hostVersion, '0.2.2-rc.3')
+    assert.equal(missing.service.snapshot().hostVersion, '0.4.0-rc.1')
   } finally {
     await knownApi.close()
     await known.service.shutdown()

@@ -47,7 +47,7 @@ pnpm run verify   # 仓库规范 + 格式 + 语法 + workflow + 打包 + 覆盖�
    DSH harness 与 Chrome，然后跑与 PR 完全相同的门禁：`pnpm run gate`（仓库规范 / 格式 / 语法 / workflow / 打包 /
    覆盖率）+ 无外部依赖组 `pnpm run test:integration:local` + 严格模式（`DSH_E2E_STRICT=1`）的
    `pnpm run test:integration:external`。CI 另有一条 `newest` 腿装
-   `scripts/harness-version.mjs --newest` 钉住的最新已验证版本（当前 `0.3.0-rc.1`），跑同一组外部集成——升 DSH
+   `scripts/harness-version.mjs --newest` 钉住的最新已验证版本（当前 `0.4.0-rc.1`），跑同一组外部集成——升 DSH
    兼容声明时，那个常量要和验证一起改。
 2. 从 `package.json` 读取版本；`npm view <name>@<version>` 已存在则跳过发布（只补 tag / Release）。
 3. `pnpm pack` 后对 tarball 再校验（`pack:check:tarball`）：`pack` 的 `prepack` 会先 `pnpm build` 并跑

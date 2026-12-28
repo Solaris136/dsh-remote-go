@@ -797,9 +797,9 @@ patch 与**当前生效值**深合并（不是与默认值合并），因此 `{ 
 
 ### `POST /local-version`
 客户端把页面里读到的本机 DSH 版本回填给 Host（只在 Host 探测失败时的兜底）：
-`{ "version": "0.3.0-rc.1" }` → `{ "ok": true, "accepted": true }`。
+`{ "version": "0.4.0-rc.1" }` → `{ "ok": true, "accepted": true }`。
 - Host 已经探测到版本时**不覆盖**，返回 `{ "ok": true, "accepted": false }`。
-- 低于 `package.json` `engines.dsh` 下限（当前 `0.3.0-rc.1`）或不是合法 semver 时，返回 **400**
+- 低于 `package.json` `engines.dsh` 下限（当前 `0.4.0-rc.1`）或不是合法 semver 时，返回 **400**
   `invalid-input`（字段 `version`），不改变现有版本。远端 npx 运行时被钉在这个版本上，不能让页面随意指定。
 
 ### `POST /active`

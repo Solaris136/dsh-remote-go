@@ -15,7 +15,7 @@ if (!floor) {
 }
 // The newest release this repository has proved itself on: bump it in the same change that verifies a newer one, so a
 // stale claim fails the `newest` CI leg instead of shipping as an untested promise.
-const NEWEST_TESTED = '0.3.0-rc.1'
+const NEWEST_TESTED = '0.4.0-rc.1'
 /** Semver order, narrowed to the shapes DSH publishes: numeric core, then numeric-before-alphanumeric prerelease ids. */
 function compare(a, b) {
   const part = (version) => {

@@ -43,9 +43,6 @@ interface PluginConfig {
   home?: string
   localVersion?: string
   hostKeyConfirmTimeoutMs?: number
-  /** The model tools' switches. `allowWrite` is off unless the human turns it on in the plugin's own configuration: a
-   * session cannot widen its own authority. */
-  exec?: { allowWrite?: boolean }
 }
 interface SelfInfo {
   home: string
@@ -139,7 +136,6 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
     const disposeTools = registerHostTools(ctx, {
       service,
       logger,
-      exec: { allowWrite: config.exec?.allowWrite === true },
     })
     const syncViewRoutes = () => proxy.sync(service.hostIds())
     service.on('state', syncViewRoutes)

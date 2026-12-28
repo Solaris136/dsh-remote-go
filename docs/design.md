@@ -167,16 +167,15 @@
 
 ### 4.9 AI 工具（本地 LLM 会话使用主机）
 
-本地会话里的模型不需要用户先点主机条就能知道「有哪些主机、哪台连着、那台为什么失败」，必要时还能在**已连接**的主机上跑一条命令。Host 半端向 DSH 的 `tools` 服务注册四个定义：`remote_tools`（入口）加 `remote_hosts_list` / `remote_host_report` / `remote_exec`。它们只注册在**本地 Host**（浏览器半端是 UI bundle，远端 DSH 也不加载本插件），所以远端会话看不到它们，也不新增 HTTP 路由。
+本地会话里的模型不需要用户先点主机条就能知道「有哪些主机、哪台连着、那台为什么失败」。Host 半端向 DSH 的 `tools` 服务注册三个定义：`remote_tools`（入口）加只读的 `remote_hosts_list` / `remote_host_report`。它们只注册在**本地 Host**（浏览器半端是 UI bundle，远端 DSH 也不加载本插件），所以远端会话看不到它们，也不新增 HTTP 路由；两个真工具不连接、不修改任何主机。
 
-- **默认全部隐藏，只留一个入口**：三个真工具的可见性由**按 agent 求值的门控**决定。DSH 0.3.0 的根注册表提供 `ctx.tools.include(source)`：内核**每次查询**都带着查看方 agent 调 `get` / `getAll`，未解锁时返回空，于是三个工具既不进声明、也解析不到定义（判 `UNKNOWN_TOOL`），所以没解锁的会话不为 schema 付任何上下文。`include` 不可用或被根注册表拒绝时**失败关闭**：只留入口，三个工具一个都不广告，不会退化成无条件注册。`remote_tools` 不带条件：它是唯一默认可见的东西，也是三个工具的发现入口；调用它把**当前 agent** 记进 `WeakSet`，并记下它的 Session id（内核若用另一个对象代表同一会话也能命中），解锁因此是**按 agent** 的（正常的「一个会话一个 agent」下等价于按会话；同一个窗口里新建的子代理仍看不到），并在**下一步**生效。解锁状态只活在进程内，插件重载即回收。
+- **默认全部隐藏，只留一个入口**：两个真工具的可见性由**按 agent 求值的门控**决定。DSH 0.4 的根注册表提供 `ctx.tools.include(source)`：内核**每次查询**都带着查看方 agent 调 `get` / `getAll`，未解锁时返回空，于是两个工具既不进声明、也解析不到定义（判 `UNKNOWN_TOOL`），所以没解锁的会话不为 schema 付任何上下文。`include` 不可用或被根注册表拒绝时**失败关闭**：只留入口，两个工具一个都不广告，不会退化成无条件注册。`remote_tools` 不带条件：它是唯一默认可见的东西，也是两个工具的发现入口；调用它把**当前 agent** 记进 `WeakSet`，并记下它的 Session id（内核若用另一个对象代表同一会话也能命中），解锁因此是**按 agent** 的（正常的「一个会话一个 agent」下等价于按会话；同一个窗口里新建的子代理仍看不到），并在**下一步**生效。解锁状态只活在进程内，插件重载即回收。
 - `remote_hosts_list`（只读）：参数只有 `includeDisconnected`（默认 true）；返回 `{ ok, hosts, count, connected, truncated? }`（最多 500 行，超出时 `truncated` 为 true），每行 `id` / 名字 / 状态 / 是否已连接 / 地址 / 可能存在的 SSH 用户 / 端口 / 最近一次失败 / 当前进度码 / 远端 DSH 版本。用户与端口是接口事实、不是秘密（`host-view.ts` 明确写了）；没有它们，模型能看见主机却说不清在说哪一条连接，也没法把「这台」和体检结果对上。声明 `isConcurrencySafe`；**不声明 `timeoutMs`**——只有一次本地快照读取加同步投影。
 - `remote_host_report`（只读）：参数 `id` / `parts`（`checks` / `logs`，默认两者）/ `limit`（日志条数 1–60，默认 40）。`checks` 来自 `diagnose()` 的十一项体检（SSH 可达、认证、主机指纹、隧道、远端服务、远端界面、远端 Node、版本、远端 DSH 存活实例、模型凭据、桌面守卫），`logs` 来自 `logView()` 环形缓冲的尾部。`diagnose()` 的 detail 会把运行时指纹**原文**拼进去（`diagnostics.ts`），所以它的每个字符串都走与清单同一条 `safeText` 出口；体检不新建连接，因此同样并发安全、不声明 `timeoutMs`。
-- `remote_exec`（受控写入口）：参数 `id` / `command` / `mode`（`read` 默认、`write`）/ `confirm` / `timeoutMs`（默认 20s，上限 120s）/ `maxBytes`（每流默认 32KB）。它**复用主机条已经认证好的 SSH 会话**（`runtime.ssh.exec`），从不自己拨号、不认证、不读 known_hosts；主机没连上直接拒绝。`read` 模式把命令按 `;` / `&&` / `||` / `|` 切段，要求每段首个 token 落在只读程序允许列表里（`ls` / `cat` / `tail` / `grep` / `ps` / `df`…，`systemctl` 只认查询子命令，`journalctl` 拒绝 `--vacuum` 之类），并拒绝重定向、`$( )`、反引号与行内赋值——这是**收窄**，不是沙箱，真正的边界是「只有已连接的主机」。`write` 模式要两个人类开关同时成立：插件配置 `exec.allowWrite === true` 与调用参数 `confirm: true`。远端输出按不可信数据走完 strip-ANSI → `redactText` → 指纹/私钥路径抹除 → `maxBytes` 截断；超时是**结果字段**（`timedOut`）而不是异常。
-- **白名单投影**：字段按名字挑（不 spread 配置或 HostView），再过 `redactText` 并按字段限长；**在 `redactText` 之外再抹掉两类只有主机才有的标识**：整段 `SHA256:<base64>` 指纹（大小写都认，连算法前缀一起去掉）与密钥文件路径（`.ssh` 必须是完整路径段，`.pem` / `.key` / `.ppk` 结尾或 `id_*` 命名的密钥文件也算）。三个工具共用 `tool-shared.ts` 这一条出口，`output.schema` 都是 `additionalProperties: false`，投影里多一个未声明字段会让调用失败而不是漏出去。**匹配一律线性**且先按字段上限切输入再跑正则：`address` 上游没有长度上限，而投影是同步的。
+- **白名单投影**：字段按名字挑（不 spread 配置或 HostView），再过 `redactText` 并按字段限长；**在 `redactText` 之外再抹掉两类只有主机才有的标识**：整段 `SHA256:<base64>` 指纹（大小写都认，连算法前缀一起去掉）与密钥文件路径（`.ssh` 必须是完整路径段，`.pem` / `.key` / `.ppk` 结尾或 `id_*` 命名的密钥文件也算）。两个工具共用 `tool-shared.ts` 这一条出口，`output.schema` 都是 `additionalProperties: false`，投影里多一个未声明字段会让调用失败而不是漏出去。**匹配一律线性**且先按字段上限切输入再跑正则：`address` 上游没有长度上限，而投影是同步的。
 - **可选服务**：`tools` 不写进 `inject`；注册**总是**走 `ctx.inject(['tools'], …)`，由 cordis 在服务缺失时 park 该子 fiber、服务出现**或被替换**时重新 apply；`ctx.inject` 返回的是 **fiber 而不是 disposer**，卸载时对它调用 `dispose()`。老内核没有 `ctx.inject` 时退回 `ctx.get('tools')`。定义被内核拒绝只记一条 warn，不影响其余工具，也不影响插件激活。
-- **`remote_exec` 为 legacy**：只保留现有读取允许列表与 `write` 的两道门，不再扩展。需要“本地会话在远端机器上执行工具”时用 DSH 0.3 的 `exec-host` bundle：逐 Session 选主机与目录，read/write/edit/bash/glob/grep/skill 都在远端，不启动远端 DSH、也不接管界面。
-- **不做的事**：不碰远端 `~/.dsh`；不改已有 API 语义；不提供主机增删改 / 连接 / 断开 / 重启——那是主机条的事。`remote_exec` 的确认门由插件自己持有（配置开关 + `confirm`），不挂 `tools/pre-execute` 的 ask：`approval.policy='never'` 的会话会确定性拒绝那种 ask。
+- **不再自带 `remote_exec`**：DSH 0.4 的官方执行主机 bundle（`@deepseek-ai/dsh-client-ui-exec-host`，含 `dsh-exec-host-ssh` / `dsh-exec-host-ssh-config`）已经让本地会话经 OpenSSH 在远端运行 read/write/edit/bash/glob/grep/skill 与文件传输；插件不再保留 legacy 命令工具、只读允许列表与 `exec.allowWrite` 配置。
+- **不做的事**：不碰远端 `~/.dsh`；不改已有 API 语义；不提供主机增删改 / 连接 / 断开 / 重启——那是主机条的事；模型工具全部只读，不提供任何写远端或执行命令的入口。
 
 ## 5. 连接生命周期
 ### 5.1 状态、阶段与进度
@@ -398,11 +397,10 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
   直接访问父文档。它们都建立在「frame 里的页面 = 用户自己连的那台远端 DSH」这一信任前提上，intent 收口只是让这条
   通道的行为收敛到「对自己的主机」，不宣称把远端页关进沙箱。`localStorage` 分区（`configurable:false`，页面不能
   `delete` 后回落到共享存储）是数据卫生（防止偏好互相覆盖），不是同源隔离的安全边界。
-- **模型工具的返回值同样是「对外输出」**：三个工具都只做字段白名单投影（再过 `redactText` + 指纹/私钥路径抹除、
+- **模型工具的返回值同样是「对外输出」**：两个工具都只做字段白名单投影（再过 `redactText` + 指纹/私钥路径抹除、
   按字段限长），密码、token、cookie、指纹原文与私钥路径都不进结果；`output.schema` 的 `additionalProperties: false`
-  让多出来的字段变成失败而不是泄漏。**唯一的写入口是 `remote_exec`**，它的两道人类开关由插件自己持有
-  （配置 `exec.allowWrite` + 调用参数 `confirm`），不挂 `tools/pre-execute` 的 ask——DSH 的审批在 `policy='never'`
-  时会确定性拒绝，不能把「问用户」寄托在审批上。返回值里的远端主机名、版本、命令输出与错误文本属于不可信数据。
+  让多出来的字段变成失败而不是泄漏。两个模型工具都是只读的，不写远端、不执行命令；需要远端工具执行时使用
+  DSH 0.4 原生执行主机。返回值里的远端主机名、版本与错误文本属于不可信数据。
 
 ### 7.1 同源 iframe 的威胁模型（产品级）
 

@@ -16,8 +16,7 @@ dsh-remote-go
 │  ├─ index.ts              Host 插件入口：挂 API 与同源远端代理、注册模型工具、初始化 service、探测本机版本
 │  ├─ tools.ts              模型工具注册：只读的 remote_hosts_list + 按需解锁入口 remote_tools
 │  ├─ tools-report.ts       remote_host_report：diagnose 十一项体检 + 连接日志（白名单投影）
-│  ├─ tools-exec.ts         remote_exec：复用活连接的远端命令（读模式允许列表、写模式配置开关）
-│  ├─ tool-shared.ts        三个工具共用的投影、脱敏与错误词汇（唯一出口）
+│  ├─ tool-shared.ts        两个工具共用的投影、脱敏与错误词汇（唯一出口）
 │  ├─ api.ts                本地 HTTP 路由（契约实现；SSE 转发给 events.ts）；鉴权由 DSH 路由层完成
 │  ├─ events.ts             两条 SSE 通道：状态订阅者、日志订阅者与游标重放、上限与心跳
 │  ├─ proxy/                浏览器半端的同源远端代理（前缀 HTTP + 每主机 WebSocket + cookie jar）
@@ -88,9 +87,9 @@ stage/unstage 步骤；`dist/` 已被 `.gitignore` 忽略。`pnpm test` / `gate`
 
 **鉴权只有一层：DSH 的路由级 `auth`。** API 前缀声明 `auth: (request) => request.url.pathname === API_HEALTH_PATH ? 'anonymous' : 'required'`，同源代理固定 `required`；Connection 在 handler 之前完成 Host/Origin 来源检查与浏览器会话认证，`anonymous` 的 `/health` 同样过来源检查。插件不再读取 `connection.requestRejection`（0.3.0 的包源码里已没有这个方法），也不在 `api.js`/`proxy/` 里重复裁决。`optional = ['credentials']` 只声明可选依赖，不是访问凭据；其余依赖都是 node 内置模块或本仓库模块，发布包 `dependencies: {}`。
 
-模型工具在同一条 `ctx.effect` 里装配：`registerHostTools(ctx, { service, logger, exec: { allowWrite } })`（`tools*.ts`）。**`tools` 不进 `inject`**：它是可选服务，注册**总是**走 `ctx.inject(['tools'], (scoped) => registerOn(scoped, scoped.tools, …))`——cordis 在服务缺失时 park 那个子 fiber，服务出现**或被替换**时重新 apply，所以缺 `tools` 的宿主不会把整个插件停在 state 0（那会连主机条与 HTTP API 一起不可用），服务晚到或重载也不会永久丢工具；`ctx.inject` 返回的是 **fiber 不是 disposer**，本模块返回的清理函数对它调 `dispose()`（并在抛错时记 warn，`index.js` 的卸载还额外 try/catch 包一层，保证 proxy / api / SSH / 路由的清理照跑）。老内核没有 `ctx.inject` 时退回 `ctx.get('tools')`，取不到就记一条 info 并跳过注册；定义被内核拒绝时只记一条 warn，其余工具照常注册。默认可见的只有解锁入口 `remote_tools`：三个工具放在一个按 agent 求值的源里，0.3.0 的根注册表经 `ctx.tools.include(source)` 每次查询带着查看方 agent 调 `get` / `getAll`，未解锁时既不进声明也不进分发；`include` 不可用或被拒绝时失败关闭（只留入口）。解锁状态按 agent 记在 `WeakSet`（外加一个有界 Session id 集合）里，不落盘。工具没有主机增删改 / 连接 / 断开——那是主机条的事。唯一能改远端的是 `remote_exec`，它复用已认证的 SSH 连接（`runtime.ssh.exec`），读模式走只读程序允许列表，写模式要求插件配置 `exec.allowWrite` 与调用参数 `confirm` 同时成立，两处都不依赖 DSH 的审批 ask。它只注册在 Host 半端，`package.json` 的 `dsh.client` 与远端都没变。
+模型工具在同一条 `ctx.effect` 里装配：`registerHostTools(ctx, { service, logger })`（`tools*.ts`）。**`tools` 不进 `inject`**：它是可选服务，注册**总是**走 `ctx.inject(['tools'], (scoped) => registerOn(scoped, scoped.tools, …))`——cordis 在服务缺失时 park 那个子 fiber，服务出现**或被替换**时重新 apply，所以缺 `tools` 的宿主不会把整个插件停在 state 0（那会连主机条与 HTTP API 一起不可用），服务晚到或重载也不会永久丢工具；`ctx.inject` 返回的是 **fiber 不是 disposer**，本模块返回的清理函数对它调 `dispose()`（并在抛错时记 warn，`index.js` 的卸载还额外 try/catch 包一层，保证 proxy / api / SSH / 路由的清理照跑）。老内核没有 `ctx.inject` 时退回 `ctx.get('tools')`，取不到就记一条 info 并跳过注册；定义被内核拒绝时只记一条 warn，其余工具照常注册。默认可见的只有解锁入口 `remote_tools`：两个工具放在一个按 agent 求值的源里，0.4 的根注册表经 `ctx.tools.include(source)` 每次查询带着查看方 agent 调 `get` / `getAll`，未解锁时既不进声明也不进分发；`include` 不可用或被拒绝时失败关闭（只留入口）。解锁状态按 agent 记在 `WeakSet`（外加一个有界 Session id 集合）里，不落盘。两个工具都是只读的：没有主机增删改 / 连接 / 断开，也不在远端执行命令。它们只注册在 Host 半端，`package.json` 的 `dsh.client` 与远端都没变。
 
-`remote_exec` 是 **legacy**：只保留现有读取允许列表与写模式门，不再扩展能力。需要“本地会话在远端机器上执行工具”时，改用 DSH 0.3 的 `exec-host` bundle（[client-ui-exec-host](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-exec-host)）；它逐 Session 选择主机与目录，把 read/write/edit/bash/glob/grep/skill 都放到远端，覆盖 `remote_exec` 的场景，但不启动远端 DSH、也不接管界面。
+插件不再自带 `remote_exec`、只读命令允许列表与 `exec.allowWrite` 配置。需要“本地会话在远端机器上执行工具”时，改用 DSH 0.4 的官方执行主机 bundle（[client-ui-exec-host](https://www.npmjs.com/package/@deepseek-ai/dsh-client-ui-exec-host)，含 `dsh-exec-host-ssh` 与 `dsh-exec-host-ssh-config`）；它从 `~/.ssh/config` 发现具体别名，把 read/write/edit/bash/glob/grep/skill 与文件传输放到远端，但不启动远端 DSH、也不接管界面。
 
 ## 3. 连接管线
 入口 `RemoteGoService#connect(id)` 只登记参数（密码、是否保存），交给 `connect/pipeline.js#startConnect`，把 `runtime.connectPromise` 设为 `connectPipeline(ctx, runtime)` 后立即返回；进度全走 `state` 事件。顺序：
@@ -236,7 +235,7 @@ socket 并清空 jar。
 | 重启/重挂端到端 | `test/integration/remote-restart.test.js` | 真实 SSH + 真实隧道：本地重启换端口、远端自重启（stale registry）被重挂并刷新注册表；监听器重建与重挂后重启冲突在单测覆盖（含三种 keepAlive 的 disconnect 窗口与 removeHost/shutdown） |
 | 关闭/重连端到端 | `test/integration/stop-remote.test.js` | 真实 SSH + 真实隧道：关闭停掉绑定的 pid、远端不再应答、`run/instances/<pid>.json` 清空，重连起新端口/新 token 且不弹冲突 |
 | 按钮真实浏览器 | `test/integration/stop-remote.browser.test.js` | 真实 Chromium：卡片按钮 → 确认框（取消不请求）→ POST → `stopping-remote` 禁用态与进度文案 → 断线卡片可重连 |
-| 模型工具 | `tools.ts` / `tools-report.ts` / `tools-exec.ts` | `tools.test.ts`：注册/注销与输出契约、白名单投影（塞入带 password/token/fingerprint/`~/.ssh` 路径的假 host 断言不外泄）、`includeDisconnected` 过滤与计数、投影多一个字段即失败（planted regression）、服务异常转结构化错误、内核拒装不影响插件激活、scoped source 按 agent 生效；`tools-report.test.ts`：体检投影、指纹/私钥路径抹除、缺方法与未知主机降级、日志条数上限；`tools-exec.test.ts`：只读允许列表与全部拒绝形状、写模式两道开关、输出截断与脱敏、超时是结果字段 |
+| 模型工具 | `tools.ts` / `tools-report.ts` | `tools.test.ts`：注册/注销与输出契约、白名单投影（塞入带 password/token/fingerprint/`~/.ssh` 路径的假 host 断言不外泄）、`includeDisconnected` 过滤与计数、投影多一个字段即失败（planted regression）、服务异常转结构化错误、内核拒装不影响插件激活、scoped source 按 agent 生效；`tools-report.test.ts`：体检投影、指纹/私钥路径抹除、缺方法与未知主机降级、日志条数上限 |
 | 代理端到端 | `test/integration/remote-proxy.test.js` | 隔离 `dsh web` 实例 → 同源代理 → 真实首页 / 插件资源 / WebSocket 升级 |
 | 真实浏览器 | `test/integration/web.e2e.js` / `desktop.e2e.js` / `browser-carrier.test.js` | 打包产物装进隔离 `dsh web` / 桌面端 → 主机条浮窗 → 主题；浏览器载体 → 真实远端页面 + 注入主机条 + 本地意图 + 能力桥（真实点击链接触发顶层新标签、frame 内复制写入真实剪贴板并回执、按 hostId 分区的 localStorage） |
 
@@ -258,4 +257,4 @@ socket 并清空 jar。
 - 新增设置项同时更新 `settings.js` 的默认值/清洗、`docs/api.md` 的 SettingsView 与 `docs/design.md` 的界面说明；日志 `#log(runtime, level, …)` 的 `level` 是真实级别，信息性 trace 用 `debug`，不要用 `info` 刷屏。
 - 重启 / 重挂必须复用已建立的 SSH 会话（不重跑 `[ssh]` / `[probe]` / `[bootstrap]`），只能停止 run registry 指向的本连接 pid；任何拿不准归属的进程都交给 `resolveForeignConflict`，不要用命令行模式匹配去 kill。远端端口是随机的，任何「换端口」路径都必须一起换隧道与 token，并把该 pid 的 `run/instances/<pid>.json` 刷新成真实值，不覆盖其他 pid 的记录。孤儿清理同样不得只信 pid：必须重扫 `/proc` 身份与 `expectedStartTime`，并排除当前/alongside/pid 复用记录。
 - 远端 `~/.dsh` 是远端用户自己的数据：本插件的任何代码都不应读写它（版本探测、启动/停止、日志、run registry 与显式孤儿清理扫描/终止插件实例除外），新增功能先确认不越过这条线。
-- 新增模型工具或改它的返回字段：先在 `tool-shared.ts` 的共用投影/脱敏出口上改，再改该工具模块的字段白名单与 `output.schema`（`additionalProperties: false`，多一个字段就必须声明；只能用内核支持的 schema 子集 `type/oneOf/properties/required/additionalProperties/items/enum/const`，数值边界写在 `description` 里并由代码夹取），同时补 `test/unit/tools*.test.ts`。**只有 `remote_exec` 可以写远端**，它必须同时保留配置开关与 `confirm`，且不挂 `tools/pre-execute` 的 ask（`approval.policy='never'` 的会话会确定性拒绝）；`parameters` 里不要出现密码 / 私钥内容 / token。
+- 新增模型工具或改它的返回字段：先在 `tool-shared.ts` 的共用投影/脱敏出口上改，再改该工具模块的字段白名单与 `output.schema`（`additionalProperties: false`，多一个字段就必须声明；只能用内核支持的 schema 子集 `type/oneOf/properties/required/additionalProperties/items/enum/const`，数值边界写在 `description` 里并由代码夹取），同时补 `test/unit/tools*.test.ts`。模型工具一律只读：不要新增执行远端命令、写远端文件或携带密码 / 私钥内容 / token 的参数；需要远端执行时指向 DSH 0.4 原生执行主机。
