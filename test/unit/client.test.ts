@@ -3077,7 +3077,7 @@ test('a guest intent can act on its own host only', () => {
   assert.equal(sanitizeGuestIntent({ action: 'download-file', path: 'relative' }, 'h_a'), null)
 })
 
-test('a carrier load guard does not fire for a 15s slow document before the 25s budget', () => {
+test('a carrier load guard tolerates a slow document until its generous budget', () => {
   let now = 0
   const timers = []
   const client = loadClientPlugin({
@@ -3092,7 +3092,7 @@ test('a carrier load guard does not fire for a 15s slow document before the 25s 
   })
   const fired = []
   const timeout = client.__test.loadTimeoutMs
-  assert.ok(timeout >= 20_000, `the carrier load budget must tolerate a slow tunnel, got ${timeout}ms`)
+  assert.ok(timeout >= 60_000, `the carrier load budget must tolerate a slow tunnel, got ${timeout}ms`)
   const guard = client.__test.createLoadGuard(timeout, () => fired.push(now))
   const advance = (ms) => {
     now += ms
@@ -3118,6 +3118,15 @@ test('a carrier load guard does not fire for a 15s slow document before the 25s 
   guard.arm()
   advance(timeout + 5000)
   assert.deepEqual(fired, [timeout])
+})
+
+test('the framed carrier stylesheet fills the guest viewport', async () => {
+  const { doc } = await framedCarrier()
+  const root = carrierRoot(doc)
+  const style = root.children.find((node) => node.tagName === 'STYLE')
+  assert.ok(style, 'the carrier shell injects its stylesheet')
+  assert.match(style.textContent, /\.drg-carrier-view\{[^}]*width:100%/)
+  assert.match(style.textContent, /\.drg-carrier-view\{[^}]*height:100%/)
 })
 
 test('the caption menubar inset accepts unitless computed values', () => {

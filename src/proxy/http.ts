@@ -70,6 +70,7 @@ export function createHttpHandler(rt: ProxyRuntime): (req: IncomingMessage, res:
       plain(res, seat.status, seat.text)
       return
     }
+    req.socket?.setNoDelay?.(true)
     let pathname: string
     let search: string
     try {
@@ -133,6 +134,7 @@ export function createHttpHandler(rt: ProxyRuntime): (req: IncomingMessage, res:
         response.pipe(res)
       },
     )
+    upstream.on('socket', (socket) => socket.setNoDelay(true))
     /** One failed upstream: report it once and answer 502 (or nothing, when the response has already started). Nothing
      * from the failure reaches the log line: the emitter is request-driven, so CodeQL treats its error as
      * user-controlled (log injection). The loopback port names the host to an operator; the browser sees the 502. */

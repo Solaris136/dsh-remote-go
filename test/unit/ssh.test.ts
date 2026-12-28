@@ -69,6 +69,23 @@ test('the adapter hands ssh2 the keepalive tolerance that rides out a stalled li
   assert.equal(tuned.config.keepaliveCountMax, 6, 'an adapter option overrides the tolerant default')
 })
 
+test('the adapter disables Nagle on the ssh2 transport as soon as it dials', async () => {
+  const calls = []
+  const client = new EventEmitter()
+  client.connect = () => queueMicrotask(() => client.emit('ready'))
+  client.setNoDelay = (enabled) => {
+    calls.push(enabled)
+    return client
+  }
+  client.end = () => {}
+  await sshWith(() => client).connect()
+  assert.deepEqual(calls, [true])
+
+  // An older ssh2 build without setNoDelay still completes the handshake.
+  const legacy = fakeClient((current) => queueMicrotask(() => current.emit('ready')))
+  await sshWith(() => legacy).connect()
+})
+
 test('toSshError classifies auth, network and host-key failures', () => {
   assert.equal(toSshError(new Error('All configured authentication methods failed'), 'h', 22).code, 'auth')
   assert.equal(toSshError(new Error('connect ECONNREFUSED 1.2.3.4:22'), 'h', 22).code, 'network')

@@ -56,12 +56,15 @@ export function createUpgradeHandler(
       jar: rt.jarFor(hostId, target),
       preserveUpgrade: true,
     })
+    const clientSocket = socket as Duplex & { setNoDelay?: (enable: boolean) => void }
+    clientSocket.setNoDelay?.(true)
     let raw = `${req.method} ${parsed.path} HTTP/1.1\r\n`
     for (const [name, value] of Object.entries(headers)) {
       for (const item of Array.isArray(value) ? value : [value]) raw += `${name}: ${item}\r\n`
     }
     raw += '\r\n'
     const upstream = net.connect({ port: target.localPort, host: '127.0.0.1', timeout: rt.upstreamTimeoutMs })
+    upstream.setNoDelay(true)
     let settled = false
     // An upgrade owns its socket, so the deadline covers the handshake only: an upstream that accepts and never
     // answers would otherwise leave both sockets dangling forever.
