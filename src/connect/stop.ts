@@ -7,6 +7,7 @@ import { layoutForRuntime } from '../layout.js'
 import { dispatch, scopeFactsFor } from '../runtime/dispatch.js'
 import { createRuntimeEffects } from '../runtime/effects.js'
 import type { StopSnapshot } from '../runtime/events.js'
+import { attachModeOf } from '../settings.js'
 import type { BilingualText } from '../util.js'
 import { isPid } from '../util.js'
 import { linkActionState, type ConnectLogWriter } from './guards.js'
@@ -65,6 +66,12 @@ function describeStopRefusal(reason: string, pid: number): BilingualText {
 /** Stop the remote DSH this connection manages, then release the link so the card offers Reconnect again; unlike disconnect this never kills a pid without an ownership proof. */
 export async function stopRemoteHost(ctx: ConnectCtx, runtime: HostRuntime): Promise<StopRemoteResult> {
   await ctx.init()
+  if (attachModeOf(runtime.entry) !== 'launch') {
+    throw errors.stopRemoteUnavailable({
+      zh: '这台主机是附着到已有远端 DSH 的，停止远端已禁用，以免终止不属于本连接的实例。',
+      en: 'This host attaches to an existing remote DSH; stopping it is disabled so an instance this connection does not own is never terminated.',
+    })
+  }
   if (runtime.connectPromise || runtime.linkBusy !== null) {
     throw errors.stopRemoteUnavailable(
       {

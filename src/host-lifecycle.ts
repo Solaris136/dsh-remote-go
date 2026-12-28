@@ -5,6 +5,7 @@ import { OWNERSHIP_OPTIONS, proveOwnership } from './connect/ownership.js'
 import { errors, toErrorView } from './errors.js'
 import { emptyRemote, type Activity, type HostRuntime } from './host-runtime.js'
 import { layoutForRuntime } from './layout.js'
+import { closePortMappings } from './port-map.js'
 import { cancelConflict, cancelHostKeyPrompt } from './prompts.js'
 import { dispatch, scopeFactsFor, type DispatchHost } from './runtime/dispatch.js'
 import type { TeardownEffectOptions } from './runtime/events.js'
@@ -163,6 +164,11 @@ export async function stopRemoteForIdle(
 ): Promise<LifecycleVerdict> {
   // The timer is a policy for an idle host, never authority over a live link: a manual reconnect
   // must not be torn down by the timer armed before it.
+  const entryMode = runtime.entry.attach?.mode ?? 'launch'
+  if (entryMode === 'url' || entryMode === 'log') {
+    ctx.progress.log(runtime, 'debug', 'idle stop skipped: this host attaches to an existing remote DSH')
+    return { ok: false, reason: 'attached' }
+  }
   const linkLive = runtime.desired === 'connected' || runtime.status === 'connected' || runtime.tunnel !== null
   if (linkLive && options.shutdown !== true) {
     ctx.progress.log(runtime, 'debug', 'idle stop skipped: the host is connected again')
@@ -228,6 +234,7 @@ export async function closeTunnel(runtime: HostRuntime): Promise<void> {
       // swallow-ok: teardown continues; a dead tunnel needs no second error
     }
   }
+  await closePortMappings(runtime)
 }
 
 export async function disposeSsh(runtime: HostRuntime): Promise<void> {
@@ -307,7 +314,8 @@ export async function teardownRuntime(
 
   if (isPid(boundPid)) runtime.remotePid = boundPid
   let remoteStopped = false
-  if (options.stopRemote && runtime.ssh?.connected) {
+  const remoteAttachMode = runtime.entry.attach?.mode ?? 'launch'
+  if (options.stopRemote && runtime.ssh?.connected && remoteAttachMode === 'launch') {
     try {
       const result = await ctx.deps.stopWeb(runtime.ssh, layoutForRuntime(runtime), {
         pid: runtime.remote.pid ?? undefined,
@@ -358,7 +366,8 @@ export async function releaseRuntimeForShutdown(
 ): Promise<void> {
   await settleTunnelRepair(ctx, runtime)
   try {
-    if (stopRemote) {
+    const attachMode = runtime.entry.attach?.mode ?? 'launch'
+    if (stopRemote && attachMode === 'launch') {
       await stopRemoteForIdle(ctx, runtime, { shutdown: true })
       return
     }

@@ -13,7 +13,7 @@ import { createRuntimeEffects } from './runtime/effects.js'
 import { discoverSshAliases as discoverAliasesFromConfig, parseSshConfig } from './ssh-config.js'
 import type { DiscoveredAlias } from './ssh-config.js'
 import { startRemoteHeartbeat } from './watchdog.js'
-import type { HostEntry, Settings } from './settings.js'
+import { attachModeOf, attachTokenFromUrl, type HostEntry, type Settings } from './settings.js'
 import type { Config, ConnectCtx, HostState, Reporter, Store, Transport } from './context.js'
 export type RawHostEntry = Record<string, unknown> | null | undefined
 export interface StateSnapshot {
@@ -66,6 +66,11 @@ export async function initRegistry(ctx: HostState & Store): Promise<void> {
   if (ctx.secrets) {
     await Promise.all(
       [...ctx.state.runtimes.values()].map(async (runtime) => {
+        if (attachModeOf(runtime.entry) === 'url' && typeof ctx.secrets.getAttachToken === 'function') {
+          const token = await ctx.secrets.getAttachToken(runtime.id)
+          runtime.attachToken = token
+          runtime.attachTokenSaved = token !== null
+        }
         if (runtime.entry.auth?.type !== 'password') {
           runtime.passwordSaved = false
           return
@@ -106,10 +111,14 @@ export function snapshot(ctx: HostState & Config & Store, options: HostViewOptio
 
 export async function saveHost(ctx: HostState & Config & Store & Reporter, rawHost: RawHostEntry): Promise<HostView> {
   await ctx.init()
-  const previousAuth =
-    rawHost && typeof rawHost === 'object' && typeof rawHost.id === 'string'
-      ? (ctx.store.getHost(rawHost.id)?.auth?.type ?? null)
+  const previous =
+    rawHost && typeof rawHost === 'object' && typeof rawHost.id === 'string' ? ctx.store.getHost(rawHost.id) : null
+  const previousAuth = previous?.auth?.type ?? null
+  const rawAttach =
+    rawHost && typeof rawHost === 'object' && rawHost.attach && typeof rawHost.attach === 'object'
+      ? (rawHost.attach as Record<string, unknown>)
       : null
+  const suppliedAttachToken = rawAttach !== null ? attachTokenFromUrl(rawAttach.url) : null
   let entry: HostEntry | null
   try {
     entry = await ctx.store.upsertHost(rawHost, { settings: ctx.store.getSettings() })
@@ -124,9 +133,55 @@ export async function saveHost(ctx: HostState & Config & Store & Reporter, rawHo
     if (message === 'address is invalid') {
       throw errors.invalidInput('address', { zh: '服务器地址格式不正确。', en: 'The server address is not valid.' })
     }
+    if (message === 'attach url is required' || message === 'attach url is invalid') {
+      throw errors.invalidInput('attachUrl', {
+        zh: '请填写远端回环地址的 launch URL（例如 http://127.0.0.1:3080/?token=...）。',
+        en: 'Enter a launch URL on the remote loopback address (for example http://127.0.0.1:3080/?token=...).',
+      })
+    }
+    if (message === 'attach log path is required' || message === 'attach log path must be absolute or start with ~/') {
+      throw errors.invalidInput('attachLogPath', {
+        zh: '请填写远端日志文件的绝对路径，或以 ~/ 开头。',
+        en: 'Enter an absolute remote log path, or one starting with ~/.',
+      })
+    }
+    if (message === 'attach config is invalid') {
+      throw errors.invalidInput('attach', { zh: '附着配置不合法。', en: 'The attach configuration is invalid.' })
+    }
+    if (message === 'port mappings must be an array' || message === 'port mapping is invalid') {
+      throw errors.invalidInput('portMappings', {
+        zh: '端口映射格式不合法；每条映射需要 remotePort（1-65535）和 localPort（0-65535）。',
+        en: 'Invalid port mapping; each entry needs remotePort (1-65535) and localPort (0-65535).',
+      })
+    }
     throw errors.invalidInput('host', { zh: `主机配置不合法：${message}`, en: `Invalid host entry: ${message}` })
   }
   const runtime = ensureRuntime(ctx, entry)
+  const mode = attachModeOf(entry)
+  if (mode === 'url') {
+    if (suppliedAttachToken !== null) {
+      runtime.attachToken = suppliedAttachToken
+      runtime.attachTokenSaved =
+        ctx.secrets && typeof ctx.secrets.setAttachToken === 'function'
+          ? await ctx.secrets.setAttachToken(entry.id, suppliedAttachToken)
+          : false
+    } else if (previous !== null && attachModeOf(previous) === 'url' && previous.attach?.url === entry.attach.url) {
+      if (!runtime.attachToken && ctx.secrets && typeof ctx.secrets.getAttachToken === 'function') {
+        runtime.attachToken = await ctx.secrets.getAttachToken(entry.id)
+      }
+      if (!runtime.attachToken) runtime.attachTokenSaved = false
+    } else {
+      runtime.attachToken = null
+      runtime.attachTokenSaved = false
+      if (ctx.secrets && typeof ctx.secrets.removeAttachToken === 'function')
+        await ctx.secrets.removeAttachToken(entry.id)
+    }
+  } else {
+    runtime.attachToken = null
+    runtime.attachTokenSaved = false
+    if (ctx.secrets && typeof ctx.secrets.removeAttachToken === 'function')
+      await ctx.secrets.removeAttachToken(entry.id)
+  }
 
   if (previousAuth === 'password' && entry.auth?.type !== 'password') {
     await ctx.secrets?.remove(entry.id)
@@ -158,6 +213,7 @@ export async function removeHost(ctx: ConnectCtx, id: string): Promise<{ ok: tru
   await ctx.store.removeHost(id)
   await ctx.secrets?.remove(id)
   await ctx.secrets?.removeToken?.(id)
+  if (ctx.secrets && typeof ctx.secrets.removeAttachToken === 'function') await ctx.secrets.removeAttachToken(id)
 
   if (ctx.state.activeHostId === id) ctx.state.activeHostId = null
   ctx.emitState()

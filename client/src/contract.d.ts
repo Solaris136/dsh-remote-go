@@ -96,6 +96,17 @@ interface VersionParityView {
   same: boolean
   message: I18nText
 }
+interface PortMappingView {
+  remotePort: number
+  localPort: number
+}
+interface PortMapView {
+  remotePort: number
+  requestedLocalPort: number
+  localPort: number
+  url: string
+  status: 'active'
+}
 interface HostView {
   id: string
   name: string
@@ -108,6 +119,13 @@ interface HostView {
   passwordSaved: boolean
   passwordStorageAvailable: boolean
   jumpHost: string | null
+  remotePort?: number
+  portMappings?: PortMappingView[]
+  portMaps?: PortMapView[]
+  attachMode?: 'launch' | 'url' | 'log'
+  attachUrl?: string | null
+  attachLogPath?: string | null
+  attachTokenSaved?: boolean
   status: HostStatus
   phase: ConnectPhase | null
   progress: Progress | null

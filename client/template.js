@@ -233,6 +233,10 @@ window.__ModuleLoader__.load({
     .drg-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
     .drg-card-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 500; line-height: 22px; }
     .drg-card-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-tertiary); font-family: var(--ds-font-family-code, var(--dsw-font-markdown-code-font-family, monospace)); font-size: 12px; }
+    .drg-card-portmaps { display: flex; flex-direction: column; gap: 2px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+    .drg-card-attach { color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .drg-card-portmap-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .drg-card-portmap-label { color: var(--dsw-alias-label-tertiary); }
     .drg-card-progress { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
     .drg-card-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; }
     .drg-card-meta > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }

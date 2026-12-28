@@ -478,8 +478,8 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // The contract version moves with the contract (docs/api.md): v2.14 adds orphan scanning/cleanup and the live-instances row.
-  assert.equal(result.json.apiVersion, '2.14')
+  // The contract version moves with the contract (docs/api.md): v2.15 adds port mappings and attach-mode fields.
+  assert.equal(result.json.apiVersion, '2.15')
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
 

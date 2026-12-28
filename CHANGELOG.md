@@ -9,6 +9,16 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **远端端口映射到 Windows 本地回环**：每台主机可配置多条「远端端口 → Windows 本地端口」映射（本地端口填 `0` 自动分配）。连接时复用现有 SSH 连接建立隧道并在 `127.0.0.1` 监听，连接期间保持、断开时清理、重连后恢复；绑定失败以 `port-map-failed` 明确报出远端端口、本地端口与原因。状态、连接日志与主机卡片会显示配置与实际映射关系；未配置映射时保持原有行为不变。
+- **附着已有远端 DSH web**：主机可选择 `url` 或 `log` 附着模式，直接复用已在运行的远端 DSH web，不再启动第二个实例、不终止已有实例。`url` 提供启动地址（`http://127.0.0.1:<端口>/?token=...`），`log` 从指定远端日志文件读取最后一条 `dsh web:` 启动行；其中 token 只保存在 DSH 凭据存储或本次内存中，日志、状态与客户端存储只暴露脱敏后的 URL。附着主机复用现有 Host/Origin 校验与同源代理，不提供重启/关闭其远端进程的操作。
+- **远端 DSH 受管启动端口可配置**：主机新增 `remotePort`（默认仍为 `0` 随机端口）；设置后以 `--port <remotePort>` 启动，并兼容接管、重启、关闭与端口检测。
+
+### 变更
+
+- `HostView` 新增 `remotePort`、`portMappings`、`portMaps`、`attachMode`、`attachUrl`、`attachLogPath`、`attachTokenSaved` 字段，`API_VERSION` 升到 `2.15`（只增字段，新增错误码 `port-map-failed` / `attach-failed`）。
+
 ## [0.5.0] - 2026-12-28
 
 适配 DSH 0.4：最低版本抬到 `0.4.0-rc.1`，移除已被官方 SSH 执行主机覆盖的 `remote_exec`，保留的两个模型工具只读。**DSH 0.3 支持与 `remote_exec` 移除是破坏性变更，因此次版本号升到 0.5.0。**

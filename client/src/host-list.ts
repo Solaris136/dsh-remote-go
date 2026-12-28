@@ -66,8 +66,10 @@ function HostCard(props: HostCardProps) {
   const linkBusy = busy || restarting || stopping
   // `remote-unreachable` keeps the SSH session, so restart joins reconnect: both one-shot actions stay available.
   const recoverable = host.status === 'error' && host.error !== null && host.error.code === 'remote-unreachable'
-  const restartAvailable = host.status === 'connected' || restarting || recoverable
-  const stopAvailable = host.status === 'connected' || restarting || stopping || recoverable
+  const attachMode = host.attachMode === 'url' || host.attachMode === 'log' ? host.attachMode : 'launch'
+  const attached = attachMode !== 'launch'
+  const restartAvailable = !attached && (host.status === 'connected' || restarting || recoverable)
+  const stopAvailable = !attached && (host.status === 'connected' || restarting || stopping || recoverable)
   const orphansAvailable = stopAvailable
   const parity = host.versionParity || null
   const parityText = parity
@@ -117,6 +119,48 @@ function HostCard(props: HostCardProps) {
     h(Badge, { tone: meta.tone, title: t(meta.hint) }, statusLabel),
   )
   const address = h('div', { className: 'drg-card-address', title: displayAddress(host) }, displayAddress(host) || '—')
+  const activeMaps =
+    Array.isArray(host.portMaps) && host.portMaps.length > 0
+      ? host.portMaps.filter(
+          (item) => item && Number.isFinite(Number(item.remotePort)) && Number.isFinite(Number(item.localPort)),
+        )
+      : []
+  const configuredMaps = Array.isArray(host.portMappings) ? host.portMappings : []
+  const mapLines =
+    activeMaps.length > 0
+      ? activeMaps.map((item) => String(item.remotePort) + ' → 127.0.0.1:' + String(item.localPort))
+      : configuredMaps.map(
+          (item) =>
+            String(item.remotePort) +
+            ' → 127.0.0.1:' +
+            (Number(item.localPort) > 0 ? String(item.localPort) : t('portMapAuto')),
+        )
+  const attachBadge = attached
+    ? box(
+        'div',
+        'drg-card-attach',
+        t('attachModeBadge'),
+        ': ',
+        t(attachMode === 'url' ? 'wizard.attachModeUrl' : 'wizard.attachModeLog'),
+        host.attachUrl ? ' · ' + String(host.attachUrl) : host.attachLogPath ? ' · ' + String(host.attachLogPath) : '',
+      )
+    : null
+  const portMapsEl =
+    mapLines.length > 0 || attachBadge !== null
+      ? h(
+          'div',
+          { className: 'drg-card-portmaps', 'data-testid': 'host-port-maps' },
+          attachBadge,
+          mapLines.length > 0
+            ? box(
+                'div',
+                'drg-card-portmap-line',
+                box('span', 'drg-card-portmap-label', t('portMapsLabel') + ': '),
+                mapLines.join(' · '),
+              )
+            : null,
+        )
+      : null
   const progressLine =
     host.status === 'connecting' && host.progress
       ? h('p', { className: 'drg-card-progress', 'data-progress': host.progress.code }, progressText(t, host.progress))
@@ -192,7 +236,20 @@ function HostCard(props: HostCardProps) {
     'data-interactive': connecting ? 'true' : undefined,
     onClick: connecting ? openProgress : undefined,
   }
-  return h('li', cardProps, stripRow, head, address, progressLine, metaList, warning, parityNotice, unknown, actions)
+  return h(
+    'li',
+    cardProps,
+    stripRow,
+    head,
+    address,
+    portMapsEl,
+    progressLine,
+    metaList,
+    warning,
+    parityNotice,
+    unknown,
+    actions,
+  )
 }
 
 interface HostListViewProps extends LocaleProps {

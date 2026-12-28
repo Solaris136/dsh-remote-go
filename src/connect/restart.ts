@@ -5,7 +5,9 @@ import { errors, toErrorView } from '../errors.js'
 import { closeTunnel, endLinkWork, isLinkWorkCurrent } from '../host-lifecycle.js'
 import type { HostRuntime } from '../host-runtime.js'
 import { layoutForRuntime } from '../layout.js'
+import { openPortMappings } from '../port-map.js'
 import { buildRunRegistryRecord, findInstanceRecord } from '../remote-web/registry.js'
+import { attachModeOf } from '../settings.js'
 import { commandMatchesProfile } from '../remote-web/resolve.js'
 import { dispatch, scopeFactsFor } from '../runtime/dispatch.js'
 import { createRuntimeEffects } from '../runtime/effects.js'
@@ -25,6 +27,12 @@ import { verifyRemoteUi } from './verify.js'
 /** Restart the managed remote web on the same SSH transport; `[ssh]`/`[probe]`/`[bootstrap]` are not re-run, so no password or host-key prompt can appear here. Also available from the `remote-unreachable` error state, which keeps the SSH transport on purpose. */
 export async function restartHost(ctx: ConnectCtx, runtime: HostRuntime): Promise<AcceptedResult> {
   await ctx.init()
+  if (attachModeOf(runtime.entry) !== 'launch') {
+    throw errors.restartUnavailable({
+      zh: '这台主机是附着到已有远端 DSH 的，重启会停止别人的实例，因此已禁用；请用「重连」重新读取远端地址。',
+      en: 'This host attaches to an existing remote DSH; restart is disabled because it would stop an instance this connection does not own. Use Reconnect to re-read the remote address.',
+    })
+  }
   if (runtime.connectPromise || runtime.linkBusy !== null) return { accepted: false, reason: 'busy' }
   // A live link, or the `remote-unreachable` error state that deliberately keeps the SSH transport.
   if (linkActionState(runtime) === null) throw errors.restartUnavailable()
@@ -157,6 +165,7 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
       plan,
       layout,
       profile,
+      remotePort: runtime.entry.remotePort ?? 0,
       timeoutMs: REMOTE_START_TIMEOUT_MS,
       onLine: (line) => log('debug', `remote: ${line}`),
     })
@@ -199,6 +208,8 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
     }
     const tunnel = await openTunnelFor(ctx, runtime, webInfo.port)
     tunnelCreated = true
+    if (!isLinkWorkCurrent(runtime, token)) return
+    await openPortMappings(ctx, runtime, runtime.entry.portMappings)
     if (!isLinkWorkCurrent(runtime, token)) return
     phase('verifying', 'verifying')
     await verifyRemoteUi(ctx, runtime, webInfo.port, webInfo.token, tunnel.localPort)

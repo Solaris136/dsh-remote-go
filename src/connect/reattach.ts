@@ -5,7 +5,9 @@ import { errors, toErrorView } from '../errors.js'
 import { closeTunnel, endLinkWork, isLinkWorkCurrent } from '../host-lifecycle.js'
 import type { HostRuntime } from '../host-runtime.js'
 import { layoutForRuntime } from '../layout.js'
+import { openPortMappings } from '../port-map.js'
 import { buildRunRegistryRecord } from '../remote-web/registry.js'
+import { attachModeOf } from '../settings.js'
 import type { ResolvedRemoteWeb } from '../remote-web/resolve.js'
 import { dispatch, scopeFactsFor } from '../runtime/dispatch.js'
 import { createRuntimeEffects } from '../runtime/effects.js'
@@ -17,6 +19,7 @@ import { LinkCancelled, linkActionState } from './guards.js'
 import type { ConnectLogWriter, PhaseWriter } from './guards.js'
 import type { AcceptedResult } from './links.js'
 import { rememberBound } from './ownership.js'
+import { reconnectHost } from './links.js'
 import { scheduleConnectRetry } from './pipeline.js'
 import { openTunnelFor } from './transport.js'
 import { verifyRemoteUi } from './verify.js'
@@ -28,6 +31,7 @@ export async function reattachHost(
 ): Promise<AcceptedResult> {
   if (linkActionState(runtime) !== 'connected') return { accepted: false, reason: 'not-connected' }
   if (runtime.connectPromise || runtime.linkBusy !== null) return { accepted: false, reason: 'busy' }
+  if (attachModeOf(runtime.entry) !== 'launch') return reconnectHost(ctx, runtime)
   const token = (Number(runtime.linkToken) || 0) + 1
   const reason = typeof info?.reason === 'string' && info.reason !== '' ? info.reason : 'remote-unreachable'
   // One transition owns `activity`/`epoch`, the `connecting` card and the action start (`run`); the token
@@ -154,6 +158,8 @@ async function runReattach(ctx: ConnectCtx, runtime: HostRuntime, info: Reattach
     }
     const tunnel = await openTunnelFor(ctx, runtime, resolved.port)
     tunnelCreated = true
+    if (!isLinkWorkCurrent(runtime, token)) return
+    await openPortMappings(ctx, runtime, runtime.entry.portMappings)
     if (!isLinkWorkCurrent(runtime, token)) return
     phase('verifying', 'verifying')
     await verifyRemoteUi(ctx, runtime, resolved.port, resolved.token, tunnel.localPort)

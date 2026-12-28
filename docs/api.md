@@ -1,4 +1,4 @@
-# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.14）
+# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.15）
 
 > Host 插件（`src/`）与 Client 插件（`client.js`）之间的唯一协议，两侧都不得依赖对方的内部实现。
 > 基地址 `/dsh-remote-go/api`（挂在本机 DSH Web 服务同源路由下）；JSON 为 `application/json; charset=utf-8`（SSE 除外）。
@@ -116,6 +116,14 @@
 > `POST /hosts/:id/orphans/cleanup`（请求 `{ "pids": [777] }`，响应 `{ ok, stopped, failed, candidates }`；服务端重新
 > 扫描并复核 `/proc` 启动时刻，当前实例、`alongside` 实例、手工实例与 pid 复用记录都不会被信号）。诊断报告新增第 11 项
 > `live-instances`（`remote-version` 之后），详情给出同 profile + `DSH_HOME` 的存活实例数与端口。字段只增不改。
+>
+> **v2.15 变更（远端端口映射与附着已有远端 DSH）**：`POST /hosts` / `HostView` 增加 `remotePort`（受管启动端口，0 = 随机）、
+> `portMappings: { remotePort, localPort }[]`（localPort 0 = 自动分配 Windows 回环端口）与 `attach: { mode: "launch" | "url" | "log", url, logPath }`；
+> `HostView` 另增派生字段 `portMaps: { remotePort, requestedLocalPort, localPort, url, status: "active" }[]`、`attachMode`、`attachUrl`、
+> `attachLogPath`、`attachTokenSaved`。url 附着的 token 只写 DSH 凭据存储（记录族 `attach-token-<hostId>`），主机配置中的
+> `attachUrl` 永远不含 token 查询参数；log 模式从远端日志末行读取 `dsh web: http://127.0.0.1:<port>/?token=...`。
+> 附着模式跳过受管 Node/npx/启动/冲突流程，不停止、不重启、不拥有远端进程；其 `restart` / `stop-remote` 返回 409。
+> 新增错误码 `port-map-failed`（端口映射监听失败，detail/technical 含远端端口、本地端口与原因）与 `attach-failed`（URL/日志解析或探测失败）。
 
 ## 0. 通用类型
 
@@ -222,6 +230,13 @@ interface HostView {
   passwordSaved: boolean        // 凭据存储里确实有该主机的密码；永不返回值。Host 启动时从存储恢复，不因内存中的一次性密码变真
   passwordStorageAvailable: boolean  // 本机是否有可用的凭据存储（HostView 与 StateView 同值）
   jumpHost: string | null
+  remotePort?: number                  // 受管启动的 --port；0 = OS 随机端口（v2.15）
+  portMappings?: { remotePort: number; localPort: number }[]  // 额外远端端口映射；localPort 0 = 自动（v2.15）
+  portMaps?: { remotePort: number; requestedLocalPort: number; localPort: number; url: string; status: 'active' }[]  // 当前连接的 Windows 回环监听（v2.15）
+  attachMode?: 'launch' | 'url' | 'log'  // 远端 DSH 来源（v2.15）
+  attachUrl?: string | null            // url 附着地址（token 已剥离）；其余模式 null
+  attachLogPath?: string | null        // log 附着远端日志路径；其余模式 null
+  attachTokenSaved?: boolean           // url 附着的 token 是否在 DSH 凭据存储中
   status: HostStatus
   phase: ConnectPhase | null
   progress: Progress | null
@@ -380,6 +395,8 @@ launch URL）、`detail`、`nextSteps` 里的 token / 密码 / 私钥 / `Authori
 | `remote-dsh-missing` | 托管 Node 安装失败 / 远端无法运行 npx | ✅ |
 | `remote-node-install-failed` | 远端 Node 自动安装失败 | ✅ |
 | `remote-dsh-start-failed` | 远端 DSH 启动失败 | ✅ |
+| `port-map-failed` | 端口映射监听失败（端口占用、映射无法建立），已打开的映射会一起关闭 | ✅ |
+| `attach-failed` | 附着已有远端 DSH 失败（URL/日志无可用启动行、非回环地址、缺少 token、远端未应答等） | ✅ |
 | `remote-dsh-running` | 手工 DSH 冲突且用户取消/停止失败 | ✅ |
 | `remote-dsh-stale` | 远端已有本插件 profile 上的存活实例，但接管没成功（放宽探测后仍无响应）；连接已按用户选择取消，没有启动第二个实例 | ✅ |
 | `remote-ui-unreachable` | 隧道或远端界面校验失败 | ✅ |
@@ -525,7 +542,7 @@ client                          Host
 
 ### `GET /version`
 ```json
-{ "ok": true, "version": "0.2.0", "apiVersion": "2.14", "hostVersion": "0.2.2-rc.1" }
+{ "ok": true, "version": "0.5.0", "apiVersion": "2.15", "hostVersion": "0.4.0-rc.1" }
 ```
 
 ### `GET /diagnostics/self`
@@ -562,10 +579,14 @@ client                          Host
 `SettingsView.defaultKeyPath` 补齐；密码不经此接口传输（用 `POST /hosts/:id/password` 或 `connect` 的请求体）。
 把已保存密码的主机改成密钥认证时，Host 会删除该主机的密码记录；`DELETE /hosts/:id` 同理。
 `keepAlive` / `idleMinutes` / `autoReconnect` / `hostKeyPolicy` 也随主机条目一起保存（不再有单独的 keepalive 端点）。
+v2.15 还随主机保存 `remotePort`、`portMappings` 与 `attach`（`{ mode, url, logPath }`）；`attach.url` 中的 `token` 查询参数只提取并存入
+DSH 凭据存储，不会写回主机配置；`attach` 省略时保留原值，`portMappings` 省略时保留原值，`remotePort` 省略时保留原值。
 ```json
 { "host": { "id": "h_xxx", "name": "构建服务器", "address": "my-server", "port": 22, "username": "ubuntu",
   "auth": { "type": "key", "keyPath": "~/.ssh/id_rsa" }, "jumpHost": null, "keepAlive": "keep",
-  "idleMinutes": 15, "autoReconnect": true, "hostKeyPolicy": "first-use", "stalePolicy": "ask" } }
+  "idleMinutes": 15, "autoReconnect": true, "hostKeyPolicy": "first-use", "stalePolicy": "ask",
+  "remotePort": 0, "portMappings": [{ "remotePort": 3080, "localPort": 0 }],
+  "attach": { "mode": "launch", "url": null, "logPath": null } } }
 ```
 `keepAlive` / `idleMinutes` / `autoReconnect` / `hostKeyPolicy` / `stalePolicy` 编辑时省略表示保留原值。响应
 `{ "ok": true, "host": HostView }`；校验失败返回 `invalid-input`（400）。
@@ -598,7 +619,8 @@ client                          Host
 `stop-remote`。
 
 ### `POST /hosts/:id/stop-remote`
-关闭本连接管理的远端 DSH（管理界面卡片上的「关闭」），无请求体，同步执行：
+关闭本连接管理的远端 DSH（管理界面卡片上的「关闭」），无请求体，同步执行。**附着模式（`attach.mode` 为 `url` 或 `log`）一律拒绝**：
+远端进程不属于本连接，Host 不会停止或重启它，返回 409 `stop-unavailable` 并在 detail 说明原因。
 
 - 语义：在**同一条 SSH 会话**上停掉本连接绑定的那一个远端 web 进程（`stopRemoteWeb`：SIGTERM → 等待 →
   SIGKILL，并只删除该 pid 的远端注册表记录）→ 关闭隧道 → 释放 SSH → 主机状态转 `disconnected`；主机配置、凭据与
@@ -624,7 +646,8 @@ client                          Host
 等价于 disconnect（不停远端）+ connect。响应 `{ "ok": true }`。
 
 ### `POST /hosts/:id/restart`
-本地主动重启受管远端 DSH，仅 `status === "connected"` 时可用；另有一个恢复入口：远端重挂失败后的
+本地主动重启受管远端 DSH，仅 `status === "connected"` 时可用；附着模式一律返回 409 `restart-unavailable`（不会停止别人的实例）。
+受管启动会按主机的 `remotePort` 传 `--port`（0 保持随机），并在主隧道之后重建 `portMappings` 映射；另有一个恢复入口：远端重挂失败后的
 `error` + `error.code === "remote-unreachable"` 状态（该状态按 §5.6 保留 SSH 会话）也可以用同一个端点重启。
 语义：在同一条 SSH 会话上停掉本连接启动的进程（run registry 里的 pid，SIGTERM → 等待 → SIGKILL）→ 重新
 `[start]`（`--port 0`，端口与 token 必变）→ 写入/刷新远端该 pid 的 `run/instances/<pid>.json` → 关旧隧道并按新端口重建 →

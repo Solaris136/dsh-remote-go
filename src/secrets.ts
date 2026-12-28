@@ -29,6 +29,10 @@ export interface SecretStore {
   getToken(hostId: string): Promise<string | null>
   setToken(hostId: string, token: string): Promise<boolean>
   removeToken(hostId: string): Promise<boolean>
+  /** The explicit token supplied for attaching to an existing remote web (never in hosts.json). */
+  getAttachToken(hostId: string): Promise<string | null>
+  setAttachToken(hostId: string, token: string): Promise<boolean>
+  removeAttachToken(hostId: string): Promise<boolean>
 }
 
 const RECORD_SCOPE = 'dsh-remote-go'
@@ -41,6 +45,7 @@ interface SecretKind {
 }
 const PASSWORD: SecretKind = { prefix: 'ssh-password-', field: 'password', label: 'password' }
 const TOKEN: SecretKind = { prefix: 'launch-token-', field: 'token', label: 'launch token' }
+const ATTACH_TOKEN: SecretKind = { prefix: 'attach-token-', field: 'token', label: 'attach token' }
 
 /** DSH addresses a record as `<scope>/<id>` and both segments must match `/^[a-z][a-z0-9-]*$/` (`parseCredentialKey` in
  * `@deepseek-ai/dsh-credentials`): a colon-separated key would be stored as given and rejected on the next read,
@@ -173,6 +178,15 @@ export function createSecretStore(options: SecretStoreOptions = {}): SecretStore
     },
     removeToken(hostId) {
       return remove(TOKEN, hostId)
+    },
+    getAttachToken(hostId) {
+      return read(ATTACH_TOKEN, hostId)
+    },
+    setAttachToken(hostId, token) {
+      return write(ATTACH_TOKEN, hostId, token)
+    },
+    removeAttachToken(hostId) {
+      return remove(ATTACH_TOKEN, hostId)
     },
   }
 }

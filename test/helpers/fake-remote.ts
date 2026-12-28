@@ -219,5 +219,17 @@ export function fakeSecretStore(initial = {}) {
       store.delete(hostId)
       return true
     },
+    async getAttachToken(hostId) {
+      return store.get('attach-token-' + hostId) ?? null
+    },
+    async setAttachToken(hostId, token) {
+      if (typeof hostId !== 'string' || typeof token !== 'string' || token === '') return false
+      store.set('attach-token-' + hostId, token)
+      return true
+    },
+    async removeAttachToken(hostId) {
+      store.delete('attach-token-' + hostId)
+      return true
+    },
   }
 }

@@ -13,10 +13,10 @@ export const PLUGIN_ID = 'dsh-remote-go'
 export const REMOTE_OWNED_ENV = 'DSH_REMOTE_GO_OWNED'
 export const PLUGIN_VERSION = '0.5.0'
 export const MIN_DSH_VERSION = '0.4.0-rc.1'
-/** The Host ↔ Client contract (docs/api.md): 2.14 adds the per-pid multi-instance registry, the two orphan
- * endpoints (`POST /hosts/:id/orphans` and `/orphans/cleanup`) and the `live-instances` diagnostic row without
- * removing anything (issue #106). */
-export const API_VERSION = '2.14'
+/** The Host ↔ Client contract (docs/api.md): 2.15 adds per-host port mappings (`remotePort` / `portMappings` /
+ * `portMaps`), attach modes for an existing remote DSH web (`attachMode` / `attachUrl` / `attachLogPath` /
+ * `attachTokenSaved`) and the `port-map-failed` / `attach-failed` error codes without removing anything. */
+export const API_VERSION = '2.15'
 export const DEFAULT_KEY_PATH = '~/.ssh/id_rsa'
 export const REMOTE_START_TIMEOUT_MS = 300_000
 export const REMOTE_CONFLICT_TIMEOUT_MS = 120_000

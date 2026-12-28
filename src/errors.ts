@@ -226,6 +226,34 @@ const CATALOGUE = {
   'version-mismatch': {
     title: say('远端 DSH 版本与本机不一致', 'Remote DSH version differs from this machine'),
   },
+  'port-map-failed': {
+    title: say('本地端口映射失败', 'Local port mapping failed'),
+    detail: say(
+      '无法在 Windows 本地回环地址上建立端口映射；请检查端口是否被其他程序占用。',
+      'The Windows loopback port mapping could not be opened; check whether another program already uses that port.',
+    ),
+    steps: [
+      [
+        '修改该映射的本地端口（或填 0 自动选择空闲端口）后重试',
+        'Change the mapping local port (or use 0 for an automatic free port) and retry',
+      ],
+      ['确认远端端口在远端 127.0.0.1 上有服务监听', 'Confirm a service is listening on the remote 127.0.0.1 port'],
+    ],
+  },
+  'attach-failed': {
+    title: say('无法附着已有的远端 DSH', 'Could not attach to the existing remote DSH'),
+    detail: say(
+      '未能从配置的地址或远端日志中取得可用的远端 DSH 访问地址与 token。',
+      'No usable remote DSH address and token could be obtained from the configured URL or remote log file.',
+    ),
+    steps: [
+      ['确认远端 DSH 正在运行并监听 127.0.0.1', 'Confirm the existing remote DSH is running on 127.0.0.1'],
+      [
+        '提供包含最新 token 的 launch URL，或在日志模式填写会打印 dsh web: 行的远端日志路径',
+        'Provide a launch URL with the current token, or use log mode with a remote log file that prints a dsh web: line',
+      ],
+    ],
+  },
   'unsupported-os': {
     retryable: false,
     title: say('远端系统暂不支持', 'This remote system is not supported yet'),
@@ -384,6 +412,8 @@ export const errors = {
   restartUnavailable: plain('restart-unavailable'),
   // A stop must also prove the remote pid is the process this connection launched or took over.
   stopRemoteUnavailable: plain('stop-unavailable'),
+  portMapFailed: plain('port-map-failed'),
+  attachFailed: plain('attach-failed'),
   remoteFileUnavailable: plain('remote-file-unavailable'),
   downloadNotReady: plain('download-not-ready'),
   downloadBusy: plain('download-busy'),
