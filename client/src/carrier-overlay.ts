@@ -19,6 +19,7 @@ interface CarrierShowResult {
 /** Show one host's window, warming it on first visit: creation is async, so `wanted` makes the last request win. */
 async function showOverlay(options: CarrierShowOptions): Promise<CarrierShowResult> {
   const hostId = typeof options.hostId === 'string' ? options.hostId : ''
+  installCarrierShortcutForwarder()
   carrierPool.wanted = hostId
   return whenCarrierIdle(() => showOverlayNow(hostId, options))
 }
@@ -43,6 +44,18 @@ function focusCarrierGuest(entry: CarrierEntry) {
   try {
     if (entry.kind === 'desktop') {
       if (entry.view && typeof entry.view.focus === 'function') entry.view.focus()
+      // A click that opened the switcher menu may restore focus to the row after the click handler returns.
+      // Focus once more on the next task so the guest webContents, not the local shell, owns the next key.
+      if (typeof setTimeout === 'function') {
+        setTimeout(() => {
+          if (carrierPool.current !== entry.hostId) return
+          try {
+            if (entry.view && typeof entry.view.focus === 'function') entry.view.focus()
+          } catch (_error) {
+            // swallow-ok: the guest was replaced or detached while the focus handoff was queued
+          }
+        }, 0)
+      }
       return
     }
     if (!entry.frame) return
@@ -53,6 +66,76 @@ function focusCarrierGuest(entry: CarrierEntry) {
   } catch (_error) {
     // swallow-ok: a detached or hidden guest cannot take focus; the next switch retries
   }
+}
+/** Dispatch one host-level DSH shortcut to the active remote guest (desktop webview). */
+function forwardCarrierShortcut(entry: CarrierEntry, event: KeyboardEvent): boolean {
+  if (entry.kind !== 'desktop' || guestView(entry) === null) return false
+  const ctrl = event.ctrlKey === true || event.metaKey === true
+  if (!ctrl) return false
+  // The remote DSH is a Web page: its Windows defaults bind the common shortcuts with Alt (search is
+  // Ctrl+Alt+K), while the local Desktop app binds them without Alt. Translate the shared ones so a
+  // host-side key that escaped the guest still reaches the same remote action.
+  let alt = event.altKey === true
+  if (event.ctrlKey === true && !alt && event.shiftKey !== true) {
+    if (event.code === 'KeyK' || event.code === 'KeyN' || event.code === 'KeyB' || event.code === 'Comma' || event.code === 'KeyT') {
+      alt = true
+    }
+  }
+  const payload = {
+    key: event.key,
+    code: event.code,
+    ctrlKey: ctrl,
+    altKey: alt,
+    shiftKey: event.shiftKey === true,
+    metaKey: event.metaKey === true,
+    repeat: event.repeat === true,
+  }
+  fireGuestScript(
+    entry,
+    '(function(){var p=' +
+      JSON.stringify(payload) +
+      ';var e=new KeyboardEvent("keydown",{key:p.key,code:p.code,ctrlKey:p.ctrlKey,altKey:p.altKey,shiftKey:p.shiftKey,metaKey:p.metaKey,repeat:p.repeat,bubbles:true,cancelable:true,composed:true});(document.activeElement||document.body||document.documentElement).dispatchEvent(e)})()',
+  )
+  return true
+}
+function onHostShortcutKey(event: KeyboardEvent) {
+  const entry = shownCarrier()
+  if (entry === null) return
+  const target = event.target as (Element & { closest?: (selector: string) => Element | null }) | null
+  if (target && entry.root && typeof entry.root.contains === 'function' && entry.root.contains(target)) return
+  // Host dialogs, inputs and menus keep their own keyboard handling.
+  if (
+    target &&
+    target !== document.body &&
+    target !== document.documentElement &&
+    typeof target.closest === 'function' &&
+    target.closest('input,textarea,select,[contenteditable="true"],[contenteditable=""],[role="dialog"],button,a,[role="menu"],[data-drg-host-row]')
+  ) {
+    return
+  }
+  if (!forwardCarrierShortcut(entry, event)) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+}
+let carrierShortcutForwarderInstalled = false
+function installCarrierShortcutForwarder() {
+  if (carrierShortcutForwarderInstalled) return
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+  carrierShortcutForwarderInstalled = true
+  window.addEventListener('keydown', onHostShortcutKey as EventListener, true)
+  // Activation of the DSH window (titlebar click, Alt+Tab, restoring from minimized) puts DOM focus on the
+  // shell again. Hand it back to the active remote guest, unless the shell is showing its own dialog.
+  window.addEventListener('focus', () => {
+    const entry = shownCarrier()
+    if (entry === null) return
+    try {
+      const active = document.activeElement
+      if (active && active !== document.body && active !== document.documentElement && active !== entry.view && active !== entry.frame) return
+    } catch (_error) {
+      return
+    }
+    focusCarrierGuest(entry)
+  })
 }
 /** Give focus back to the local DSH page when the remote host stops being the active one. */
 function blurCarrierGuest(entry: CarrierEntry) {

@@ -267,6 +267,10 @@ const GUEST_TOPBAR_CSS = [
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]){',
   'position:relative!important;z-index:2!important;',
   'box-sizing:border-box!important;',
+  // The shell's remote DSH is a Web page: its plugins can hide the conversation-header controls behind
+  // a hover-driven --dsh-header-controls-opacity variable (data-dsh-header-visibility=hidden). In the
+  // lifted Windows caption band the view tabs must stay visible without hovering the header.
+  '--dsh-header-controls-opacity:1!important;',
   'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
   'height:var(--dsh-windows-titlebar-height)!important;',
   'min-height:0!important;',
@@ -275,6 +279,10 @@ const GUEST_TOPBAR_CSS = [
   'background:var(--dsw-alias-bg-base)!important;',
   'border-bottom:0.5px solid var(--dsw-alias-border-l3)!important;',
   'overflow:hidden!important;',
+  '}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs],',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs]{',
+  'opacity:1!important;visibility:visible!important;display:flex!important;pointer-events:auto!important;',
   '}',
   // The center column clips its rounded box and starts below the frame titlebar padding: let the lifted
   // header paint and receive clicks above that band without moving the sidebar below it.

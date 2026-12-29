@@ -82,6 +82,14 @@ function loadClientPlugin(options = {}) {
       },
     },
   }
+  if (options.windowListeners) {
+    const listeners: Record<string, ((event: unknown) => void)[]> = options.windowListeners
+    sandbox.window.addEventListener = (type: string, handler: (event: unknown) => void) => {
+      if (!listeners[type]) listeners[type] = []
+      listeners[type].push(handler)
+    }
+    sandbox.window.removeEventListener = () => {}
+  }
   sandbox.globalThis = sandbox
   vm.createContext(sandbox)
   // The absolute filename makes V8 attribute the script to the real file, so `client.js` shows up in coverage runs.
@@ -414,6 +422,7 @@ function takeoverPage(options = {}) {
         ? undefined
         : () => ({ getPropertyValue: (name) => (name === '--dsh-windows-titlebar-height' ? options.caption : '') }),
     desktop: desktopBridge(leases, released),
+    windowListeners: options.windowListeners,
   })
   return { doc, local, leases, released }
 }
@@ -3810,6 +3819,9 @@ test('the desktop caption lifts the conversation header into the top band withou
       'height:var(--dsh-windows-titlebar-height)!important;',
       'position:relative!important;z-index:2!important;',
       'padding:0 148px 0 20px!important;',
+      '--dsh-header-controls-opacity:1!important;',
+      '[data-dsh-view-tabs],',
+      'opacity:1!important;visibility:visible!important;display:flex!important;pointer-events:auto!important;',
       '[class*=',
       '_centerCol',
       'overflow:visible!important;',
@@ -3820,6 +3832,52 @@ test('the desktop caption lifts the conversation header into the top band withou
       topbar.includes('root.toggleAttribute("data-fullscreen",false)'),
       'fullscreen toggles the guest layout marker',
     )
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('host shortcuts captured by the shell are forwarded to the active remote guest', async () => {
+  const listeners: Record<string, ((event: unknown) => void)[]> = {}
+  const { doc, local } = takeoverPage({ caption: '40px', windowListeners: listeners })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, () => 'ok')
+    const send = (code: string, extra: Record<string, unknown> = {}) => {
+      let prevented = false
+      let stopped = false
+      for (const handler of listeners.keydown || []) {
+        handler({
+          target: doc.body,
+          code,
+          key: code === 'KeyK' ? 'k' : '',
+          ctrlKey: true,
+          altKey: false,
+          shiftKey: false,
+          metaKey: false,
+          repeat: false,
+          preventDefault: () => {
+            prevented = true
+          },
+          stopImmediatePropagation: () => {
+            stopped = true
+          },
+          ...extra,
+        })
+      }
+      return { prevented, stopped }
+    }
+    const k = send('KeyK')
+    assert.deepEqual(k, { prevented: true, stopped: true }, 'Ctrl+K is consumed by the forwarding path')
+    const forwarded = calls.find((script) => script.includes('new KeyboardEvent'))
+    assert.ok(forwarded, 'the guest receives a synthetic keydown')
+    assert.ok(forwarded.includes('"code":"KeyK"'), 'the key code is preserved')
+    assert.ok(forwarded.includes('"altKey":true'), 'desktop Ctrl+K maps to the remote Web Ctrl+Alt+K search')
+    const altK = send('KeyK', { altKey: true, key: 'k' })
+    assert.deepEqual(altK, { prevented: true, stopped: true })
+    const altForwarded = calls.filter((script) => script.includes('new KeyboardEvent')).at(-1) || ''
+    assert.ok(altForwarded.includes('"code":"KeyK"') && altForwarded.includes('"altKey":true'))
   } finally {
     await local.carrier.close()
   }

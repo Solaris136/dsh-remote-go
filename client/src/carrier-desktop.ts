@@ -184,6 +184,8 @@ async function createDesktopCarrier(
   view.setAttribute('name', String(reservation.lease))
   view.setAttribute('partition', String(reservation.partition))
   view.setAttribute('allowpopups', '')
+  // A focusable guest keeps the remote page as the active keyboard owner after a host switch.
+  view.setAttribute('tabindex', '0')
   view.setAttribute('src', 'about:blank#' + String(reservation.lease))
   // Built before any listener, so an event fired during the append cannot read this binding in its temporal dead zone.
   const entry: DesktopCarrierEntry = {
