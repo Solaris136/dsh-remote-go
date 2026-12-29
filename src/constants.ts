@@ -18,7 +18,7 @@ export const MIN_DSH_VERSION = '0.4.0-rc.1'
  * `port-map-failed` / `attach-failed` codes; 2.16 adds the stable UI tunnel `localPort`, per-host remote UI state
  * (`GET/PUT /hosts/:id/ui-state`, `GET /hosts/:id/ui-state.js`), and `POST /notifications` (capability probe and
  * Windows toast delivery with a short duplicate-suppression window) without removing or changing existing routes/fields. */
-export const API_VERSION = '2.16'
+export const API_VERSION = '2.17'
 export const DEFAULT_KEY_PATH = '~/.ssh/id_rsa'
 export const REMOTE_START_TIMEOUT_MS = 300_000
 export const REMOTE_CONFLICT_TIMEOUT_MS = 120_000

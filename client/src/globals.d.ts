@@ -24,6 +24,13 @@ declare global {
     __drgBridgeQueue?: unknown[]
     /** Guest-only: `mountSidebarMirror`'s own idempotence flag. */
     __drgSidebarMirror?: boolean
+    /** Guest-only: session title backfill state (recovered titles, requested ids, observer). */
+    __drgSessionTitles?: {
+      titles: Record<string, string>
+      requested: Record<string, true>
+      applying: boolean
+      observer: MutationObserver | null
+    }
     /** Guest-only: `mountGuestTools`'s installed flag. */
     __drgGuestTools?: boolean
     /** Guest-only: `mountCapabilityBridge`'s installed flag. */

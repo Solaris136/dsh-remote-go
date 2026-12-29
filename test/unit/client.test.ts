@@ -58,8 +58,8 @@ function loadClientPlugin(options = {}) {
     console,
     setTimeout: options.setTimeout || setTimeout,
     clearTimeout: options.clearTimeout || clearTimeout,
-    setInterval,
-    clearInterval,
+    setInterval: options.setInterval || setInterval,
+    clearInterval: options.clearInterval || clearInterval,
     // The scheduler prefers a display frame and falls back to a task; both are page globals a test picks between.
     requestAnimationFrame: options.requestAnimationFrame,
     cancelAnimationFrame: options.cancelAnimationFrame,
@@ -4198,6 +4198,149 @@ test('a Host without Windows notification support denies permission and never sh
   new frameWindow.Notification('Ignored on unsupported host', { body: 'No toast' })
   await settle(30)
   assert.equal(calls.at(-1).title, 'Ignored on unsupported host')
+})
+
+test('session title mount replaces only fallback labels and observes rows that mount later', () => {
+  const client = loadClientPlugin()
+  const rows = []
+  const makeRow = (id, text) => {
+    const title = { textContent: text }
+    const row = {
+      getAttribute: (name) => (name === 'data-row-key' ? 'session:' + id : null),
+      querySelector: () => title,
+    }
+    rows.push(row)
+    return { row, title }
+  }
+  const unnamed = makeRow('session-a', '未命名')
+  const named = makeRow('session-named', '已有正常标题')
+  const untitled = makeRow('session-u', 'Untitled')
+  const hant = makeRow('session-z', '無標題')
+  const missing = makeRow('session-missing', '未命名')
+  let observerCallback = null
+  const win = {
+    document: {
+      documentElement: {},
+      querySelectorAll: (selector) => (selector === '[data-row-key^="session:"]' ? rows : []),
+    },
+    requestAnimationFrame: (callback) => callback(),
+    MutationObserver: class {
+      constructor(callback) {
+        observerCallback = callback
+      }
+      observe() {}
+    },
+  }
+  assert.equal(
+    client.__test.mountSessionTitles(
+      win,
+      {
+        'session-a': '恢复标题 A',
+        'session-u': 'Recovered U',
+        'session-z': '恢復標題 Z',
+        'session-named': '不得覆盖已有标题',
+        'session-missing': '',
+      },
+      [],
+    ),
+    'ok',
+  )
+  assert.equal(unnamed.title.textContent, '恢复标题 A')
+  assert.equal(untitled.title.textContent, 'Recovered U')
+  assert.equal(hant.title.textContent, '恢復標題 Z')
+  assert.equal(named.title.textContent, '已有正常标题', 'existing normal titles are never rewritten')
+  assert.equal(missing.title.textContent, '未命名', 'a session without a recovered title stays unnamed')
+  assert.equal(typeof observerCallback, 'function')
+  const late = makeRow('session-a', '未命名')
+  observerCallback()
+  assert.equal(late.title.textContent, '恢复标题 A', 'rows mounted after the fetch receive the cached recovered title')
+  assert.equal(named.title.textContent, '已有正常标题')
+})
+
+test('session title scan and poll skip requested or named rows and request each unnamed id once', async () => {
+  const requests = []
+  const client = loadClientPlugin({
+    fetch: async (url, init) => {
+      requests.push({ url: String(url), body: JSON.parse(String(init && init.body)) })
+      return okAnswer({ ok: true, titles: { 'session-a': 'Recovered A' } })
+    },
+  })
+  const scanRows = [
+    { getAttribute: () => 'session:session-a', querySelector: () => ({ textContent: '未命名' }) },
+    { getAttribute: () => 'session:session-b', querySelector: () => ({ textContent: '未命名' }) },
+    { getAttribute: () => 'session:session-named', querySelector: () => ({ textContent: '已有标题' }) },
+  ]
+  const scanned = vm.runInNewContext(client.__test.SESSION_TITLE_SCAN_SCRIPT, {
+    window: { __drgSessionTitles: { requested: { 'session-a': true }, titles: {} } },
+    document: { querySelectorAll: () => scanRows },
+  })
+  assert.deepEqual(JSON.parse(scanned), ['session-b'], 'guest scan skips requested and named rows')
+
+  const installs = []
+  const entry = {
+    hostId: 'h_a',
+    titleBackfillRequested: {},
+    titleBackfillTitles: {},
+    titleBackfillBusy: false,
+    view: {
+      executeJavaScript: async (code) => {
+        if (code.includes('var rows=document.querySelectorAll')) return JSON.stringify(['session-a', 'session-b'])
+        if (code.includes('function mountSessionTitles')) {
+          installs.push(code)
+          return 'ok'
+        }
+        return ''
+      },
+    },
+  }
+  await client.__test.pollDesktopSessionTitles(entry)
+  assert.equal(requests.length, 1)
+  assert.ok(requests[0].url.endsWith('/hosts/h_a/session-titles'))
+  assert.deepEqual(requests[0].body, { ids: ['session-a', 'session-b'] })
+  assert.equal(entry.titleBackfillRequested['session-a'], true)
+  assert.equal(entry.titleBackfillRequested['session-b'], true)
+  assert.equal(entry.titleBackfillBusy, false)
+  assert.equal(installs.length, 1)
+  assert.ok(installs[0].includes('Recovered A'))
+  assert.ok(installs[0].includes('session-b'), 'requested ids reach the guest even when no title was recovered')
+  await client.__test.pollDesktopSessionTitles(entry)
+  assert.equal(requests.length, 1, 'a stale scan cannot request the same ids again')
+})
+
+test('desktop title backfill timer is cleared when the carrier closes', async () => {
+  const intervals = []
+  const cleared = []
+  const doc = fakeDocument()
+  const local = loadClientPlugin({
+    document: doc,
+    desktop: desktopBridge([], []),
+    fetch: async () => okAnswer({ ok: true, titles: {} }),
+    setInterval: (callback, ms) => {
+      intervals.push({ id: intervals.length + 1, callback, ms })
+      return intervals.length
+    },
+    clearInterval: (handle) => cleared.push(handle),
+  })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) return { collapsed: false, start: '48px', headerLeft: 296 }
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code.includes('var rows=document.querySelectorAll')) return '[]'
+      if (code.includes('TAKE_INTENTS')) return []
+      return 'ok'
+    })
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    const started = await eventually(() => intervals.some((entry) => entry.ms === 1200))
+    assert.equal(started, true, 'the desktop title backfill timer starts after the guest scripts install')
+    const titleTimer = intervals.find((entry) => entry.ms === 1200)
+    await local.carrier.close()
+    assert.ok(cleared.includes(titleTimer.id), 'closing the carrier clears the title backfill timer')
+  } finally {
+    await local.carrier.close()
+  }
 })
 
 test('the desktop caption lifts the conversation header into the top band without clipping it', async () => {

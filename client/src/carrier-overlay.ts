@@ -77,7 +77,13 @@ function forwardCarrierShortcut(entry: CarrierEntry, event: KeyboardEvent): bool
   // host-side key that escaped the guest still reaches the same remote action.
   let alt = event.altKey === true
   if (event.ctrlKey === true && !alt && event.shiftKey !== true) {
-    if (event.code === 'KeyK' || event.code === 'KeyN' || event.code === 'KeyB' || event.code === 'Comma' || event.code === 'KeyT') {
+    if (
+      event.code === 'KeyK' ||
+      event.code === 'KeyN' ||
+      event.code === 'KeyB' ||
+      event.code === 'Comma' ||
+      event.code === 'KeyT'
+    ) {
       alt = true
     }
   }
@@ -109,7 +115,9 @@ function onHostShortcutKey(event: KeyboardEvent) {
     target !== document.body &&
     target !== document.documentElement &&
     typeof target.closest === 'function' &&
-    target.closest('input,textarea,select,[contenteditable="true"],[contenteditable=""],[role="dialog"],button,a,[role="menu"],[data-drg-host-row]')
+    target.closest(
+      'input,textarea,select,[contenteditable="true"],[contenteditable=""],[role="dialog"],button,a,[role="menu"],[data-drg-host-row]',
+    )
   ) {
     return
   }
@@ -130,7 +138,14 @@ function installCarrierShortcutForwarder() {
     if (entry === null) return
     try {
       const active = document.activeElement
-      if (active && active !== document.body && active !== document.documentElement && active !== entry.view && active !== entry.frame) return
+      if (
+        active &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active !== entry.view &&
+        active !== entry.frame
+      )
+        return
     } catch (_error) {
       return
     }
@@ -286,6 +301,7 @@ async function disposeCarrier(entry: MaybeCarrier) {
 }
 /** Hand one desktop guest back to the shell: injected row, DOM, then the lease itself. */
 async function disposeDesktopCarrier(entry: CarrierEntry) {
+  stopDesktopSessionTitles(entry)
   await flushDesktopUiState(entry)
   if (typeof entry.windowOpenOff === 'function') {
     try {

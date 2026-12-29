@@ -399,6 +399,28 @@ apiTest('diagnose returns a redacted report', async (api, service) => {
   assert.ok(Array.isArray(result.json.report.checks))
 })
 
+apiTest(
+  'session-titles returns an empty map for a disconnected host and forwards valid polls',
+  async (api, service) => {
+    const host = await createHost(service)
+    const empty = await post(api.base, `/hosts/${host.id}/session-titles`, { ids: ['session-a'] })
+    assert.equal(empty.status, 200)
+    assert.deepEqual(empty.json, { ok: true, titles: {} })
+
+    const calls = []
+    service.getSessionTitles = async (id, ids) => {
+      calls.push({ id, ids })
+      return { 'session-a': 'Recovered title' }
+    }
+    const result = await post(api.base, `/hosts/${host.id}/session-titles`, {
+      ids: ['session-a', '../bad'],
+    })
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.json, { ok: true, titles: { 'session-a': 'Recovered title' } })
+    assert.deepEqual(calls, [{ id: host.id, ids: ['session-a', '../bad'] }])
+  },
+)
+
 apiTest('SSH alias discovery reads the local config through the service', async (api) => {
   const result = await call(api.base, '/ssh/aliases')
   assert.equal(result.status, 200)
@@ -481,8 +503,8 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // The contract version moves with the contract (docs/api.md): v2.16 adds localPort, UI-state persistence, and notifications.
-  assert.equal(result.json.apiVersion, '2.16')
+  // The contract version moves with the contract (docs/api.md): v2.17 adds session-title backfill.
+  assert.equal(result.json.apiVersion, '2.17')
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
 

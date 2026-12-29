@@ -251,6 +251,8 @@ async function createDesktopCarrier(
         if (entry.view !== view) return
         const capabilities = await installCapabilityBridge(entry)
         if (entry.view !== view) return
+        // Recovered titles are optional: start the backfill after the bridges, never block the row on it.
+        startDesktopSessionTitles(entry)
         // Each committed document is a fresh install attempt; a sidebar that is not mounted yet retries with backoff.
         entry.installAttempts = 0
         if (!live || !tools || !capabilities) scheduleCarrierInstall(entry)

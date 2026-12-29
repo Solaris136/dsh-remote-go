@@ -36,6 +36,7 @@ import { disconnectHost, shutdownAll, type DisconnectOptions } from './host-life
 import type { HostRuntime } from './host-runtime.js'
 import type { HostView } from './host-view.js'
 import { layoutForRuntime } from './layout.js'
+import { readSessionTitles, SessionTitleCache } from './session-titles.js'
 import { requireDestination } from './local-download.js'
 import { confirmConflict, confirmHostKey, type ConflictDecision, type FingerprintDecision } from './prompts.js'
 import type { SecretStore } from './secrets.js'
@@ -107,6 +108,8 @@ export class RemoteGoService extends EventEmitter {
   declare stateInstance: string
   declare ctx: Ctx
   declare downloads: DownloadJobs
+  /** Short-lived per-host memories of session title reads, shared across polls; cleared with the service. */
+  declare sessionTitleCaches: Map<string, SessionTitleCache>
   declare uninstallWatchdog: (() => void) | null
 
   constructor(options: RemoteGoServiceOptions) {
@@ -145,6 +148,7 @@ export class RemoteGoService extends EventEmitter {
       logger: this.logger,
       emit: (job) => this.emit('download', job),
     })
+    this.sessionTitleCaches = new Map()
   }
 
   get runtimes(): Map<string, HostRuntime> {
@@ -297,6 +301,23 @@ export class RemoteGoService extends EventEmitter {
     const snapshot = readStoredUiState(this.store.getUiState(id))
     const current = snapshot && snapshot.scope === uiStateScope(entry, this.store.getSettings()) ? snapshot : null
     return webUiStateScript(id, current)
+  }
+
+  /** Read missing titles for a host's unnamed session rows from its connected remote cache; disconnected means no map. */
+  async getSessionTitles(id: string, ids: unknown): Promise<Record<string, string>> {
+    await this.init()
+    const runtime = runtimeOf(this.ctx, id)
+    if (runtime.status !== 'connected' || !runtime.ssh || runtime.ssh.connected === false || !runtime.facts?.home) {
+      return {}
+    }
+    const layout = layoutForRuntime(runtime)
+    const scope = id + '\u0000' + layout.dshHome
+    let cache = this.sessionTitleCaches.get(scope)
+    if (!cache) {
+      cache = new SessionTitleCache()
+      this.sessionTitleCaches.set(scope, cache)
+    }
+    return readSessionTitles(runtime.ssh, layout, ids, { cache })
   }
 
   setActiveHost(id: string | null): void {

@@ -299,6 +299,8 @@ interface SettingsPatch {
 type SshAliasesResult = { aliases: SshAliasEntry[]; knownHosts: KnownHostsSummary | null }
 /** The JSON envelope every endpoint answers with; `apiRequest` throws unless `ok === true`. */
 type ApiEnvelope = { ok?: boolean; error?: LocalErrorView }
+/** `POST /hosts/:id/session-titles`'s answer: recovered titles keyed by session id (absent means no title). */
+type SessionTitlesResult = { ok?: boolean; titles: Record<string, string> }
 /** `subscribeState`'s disposer, which also carries the banner's manual retry. */
 interface StateStreamDispose {
   (): void
@@ -387,6 +389,13 @@ interface CarrierEntry {
   titlePollTimer?: TimerHandle | null
   titleNode?: HTMLTitleElement | null
   parentTitleObserver?: MutationObserver | null
+  /** Desktop-only session title backfill timer, single-flight guard and per-document memory. */
+  titleBackfillTimer?: TimerHandle | null
+  titleBackfillBusy?: boolean
+  /** Ids already requested for this guest document: a missing title stays unnamed and is not re-requested. */
+  titleBackfillRequested?: Record<string, true>
+  /** Recovered titles already fetched for this guest document. */
+  titleBackfillTitles?: Record<string, string>
 }
 /** The one-shot "the document never committed" timer behind a framed carrier. */
 interface CarrierLoadGuard {

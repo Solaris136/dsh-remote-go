@@ -226,6 +226,10 @@ export function createApi(options: ApiOptions): Api {
       const { pids } = await readJson(req)
       return { ok: true, ...(await service.cleanupOrphans(id, pids)) }
     },
+    'POST session-titles': async (id, req) => {
+      const body = await readJson(req)
+      return { ok: true, titles: await service.getSessionTitles(id, body.ids) }
+    },
     'GET open': (id) => ({ ok: true, ...service.openInfo(id) }),
     'GET ui-state': async (id) => ({ ok: true, uiState: await service.getUiState(id) }),
     'PUT ui-state': async (id, req) => {

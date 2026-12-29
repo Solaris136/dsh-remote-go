@@ -155,6 +155,19 @@ const api = {
       savedAt: typeof record.savedAt === 'string' ? record.savedAt : '',
     }
   },
+  /** Recovered display titles for unnamed remote session rows; missing or malformed entries are ignored. */
+  async getSessionTitles(hostId: string, ids: string[]): Promise<Record<string, string>> {
+    const payload = await post<{ titles?: unknown }>(hostPath(hostId, '/session-titles'), { ids })
+    const source = payload.titles
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
+    const titles: Record<string, string> = {}
+    for (const [id, raw] of Object.entries(source as Record<string, unknown>)) {
+      if (typeof raw !== 'string') continue
+      const title = raw.trim()
+      if (title !== '') titles[id] = title
+    }
+    return titles
+  },
   async acceptFingerprint(hostId: string, accept: boolean, remember: boolean, sha256: string) {
     return post(hostPath(hostId, '/fingerprint'), {
       accept: accept === true,

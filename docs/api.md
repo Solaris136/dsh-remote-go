@@ -1,4 +1,4 @@
-# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.16）
+# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.17）
 
 > Host 插件（`src/`）与 Client 插件（`client.js`）之间的唯一协议，两侧都不得依赖对方的内部实现。
 > 基地址 `/dsh-remote-go/api`（挂在本机 DSH Web 服务同源路由下）；JSON 为 `application/json; charset=utf-8`（SSE 除外）。
@@ -134,6 +134,8 @@
 > attach 目标，任一项变化后旧快照不再可见。
 >
 > **v2.16 变更（Windows 侧系统通知）**：新增 `POST /notifications`。`{ "probe": true }` 只探测本机 Host 是否能显示 Windows 系统 Toast，返回 `granted` 且不弹通知；普通请求接收 `{ title, body, tag }`，经清理与限长后由 Host 用系统 Toast 展示，并对 1.5 秒内相同文案（同 tag/title/body）去重。非 Windows Host 或投递失败时返回 `delivered: false` 与 `reason: "unsupported" | "failed"`，不会报错或阻塞远端页面。只增接口，其余字段与端点不变。
+>
+> **v2.17 变更（缺失会话标题回填）**：新增 `POST /hosts/:id/session-titles`。当远端 `session/list` 缺少投影、界面把部分会话显示为「未命名」时，Host 只读检查这些会话在远端 `session_projcache` 中的缓存标题并返回映射；不写远端文件、不暴露缓存正文。其余字段与端点不变。
 
 ## 0. 通用类型
 
@@ -554,7 +556,7 @@ client                          Host
 
 ### `GET /version`
 ```json
-{ "ok": true, "version": "0.5.0", "apiVersion": "2.16", "hostVersion": "0.4.0-rc.1" }
+{ "ok": true, "version": "0.5.0", "apiVersion": "2.17", "hostVersion": "0.4.0-rc.1" }
 ```
 
 ### `GET /diagnostics/self`
@@ -718,6 +720,13 @@ DSH 凭据存储，不会写回主机配置；`attach` 省略时保留原值，`
   反向代理转发到该主机的回环隧道（见下文「远端界面同源代理」）。`token` 同样只在首次导航里出现一次；代理随后把远端的
   session cookie 收进 Host 侧，不交给浏览器。
 - 两个地址都绑定这一次连接；断开、重连、本地重启或远端重挂后旧 URL 失效（`RemoteView.viewRev` 变化即为信号）。
+
+### `POST /hosts/:id/session-titles`（v2.17）
+仅 `status === 'connected'` 时可用；未连接或未知主机返回 `{ ok: true, titles: {} }`。请求体 `{ "ids": ["session-..."] }`，
+仅接受最多 200 个安全的会话 id（`[A-Za-z0-9][A-Za-z0-9._-]*`，非法项与重复项忽略）。Host 经当前 SSH 连接只读检查远端
+`$DSH_HOME/storages/session_projcache/sessions/<id>.json` 的 `record.rows.title.val`，仅收录有效非空字符串标题；文件缺失、读取失败或没有标题的 id 不出现在结果里。
+响应 `{ "ok": true, "titles": { "<id>": "<title>" } }`。结果按主机与远端 DSH_HOME 短暂记忆；只读、无远端写入。
+桌面客户端在会话行标题为「未命名」/ `Untitled` / `無標題` 时调用该端点并把返回标题注入 guest DOM，已有正常标题不改；没有可用标题的 id 在本页保持原样并记住已请求，避免重复调用。
 
 ### `GET /hosts/:id/ui-state` 与 `PUT /hosts/:id/ui-state`（v2.16）
 读取/替换当前主机远端 DSH 界面的 `localStorage` 快照。`GET` 返回 `{ ok: true, uiState: { version: 1, entries, savedAt } | null }`；

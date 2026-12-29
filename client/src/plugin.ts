@@ -194,6 +194,18 @@ const __test = Object.assign(
     DESKTOP_UI_STATE_CAPTURE_SCRIPT,
     DESKTOP_UI_STATE_READ_SCRIPT,
   },
+  {
+    isSessionTitleId,
+    normalizeSessionTitleIds,
+    parseSessionTitleScan,
+    mountSessionTitles,
+    sessionTitlesInstallScript,
+    SESSION_TITLE_SCAN_SCRIPT,
+    SESSION_TITLE_INSTALL_SCRIPT,
+    pollDesktopSessionTitles,
+    startDesktopSessionTitles,
+    stopDesktopSessionTitles,
+  },
 )
 const __drgExport = {
   inject: ['slots', 'locale'],
