@@ -102,6 +102,8 @@ const DESKTOP_CARRIER: CarrierBackend = {
   kind: 'desktop',
   create: (hostId, url, message, options) => createDesktopCarrier(hostId, url, message, options),
   load: async (entry, url) => {
+    await flushDesktopUiState(entry)
+    entry.uiStateReloads = 0
     entry.url = url
     try {
       await entry.view.loadURL(url)

@@ -437,6 +437,13 @@ function WizardDialog(props: WizardDialogProps) {
       testId: 'wizard-remote-port',
     }),
     row({
+      key: 'localPort',
+      kind: 'number',
+      label: 'wizard.localPort',
+      hint: 'wizard.localPortHint',
+      testId: 'wizard-local-port',
+    }),
+    row({
       key: 'portMappings',
       label: 'wizard.portMappings',
       placeholder: 'wizard.portMappingsPlaceholder',

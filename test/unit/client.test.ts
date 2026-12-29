@@ -3722,3 +3722,37 @@ test('OrphanCleanupModal renders the plugin-marker and unknown-value fallbacks',
   })
   assert.match(reattach, /重挂接管/)
 })
+
+test('desktop guest hydration restores width, sort and session after a partition reset and captures new writes', () => {
+  const T = plugin.__test
+  const snapshot = {
+    'dsh.layout.widths': '{"sidebar":428,"rightbar":610}',
+    'dsh.workspace.view.v5': '{"groupBy":"workspace","orderBy":"manual"}',
+    'dsh.sessions.current': '{"sessionId":"s_keep"}',
+  }
+  const restore = T.desktopUiStateRestoreScript(snapshot)
+  // A fresh Electron partition after a Windows DSH restart starts with empty storage and stale defaults.
+  const first = fakeStorage()
+  first.setItem('dsh.workspace.view.v5', '{"orderBy":"updated"}')
+  first.setItem('dsh.stale.key', 'old')
+  first.setItem('foreign.key', 'keep')
+  const win = { localStorage: first }
+  const changed = vm.runInNewContext(restore, { window: win })
+  assert.equal(changed, true)
+  assert.equal(first.getItem('dsh.layout.widths'), snapshot['dsh.layout.widths'])
+  assert.equal(first.getItem('dsh.workspace.view.v5'), snapshot['dsh.workspace.view.v5'])
+  assert.equal(first.getItem('dsh.sessions.current'), snapshot['dsh.sessions.current'])
+  assert.equal(first.getItem('dsh.stale.key'), null, 'stale DSH keys do not survive hydration')
+  assert.equal(first.getItem('foreign.key'), 'keep', 'storage outside the DSH namespace is untouched')
+  assert.equal(vm.runInNewContext(restore, { window: win }), false, 'an already hydrated guest needs no reload')
+
+  const capture = vm.runInNewContext(T.DESKTOP_UI_STATE_CAPTURE_SCRIPT, { window: win })
+  assert.equal(JSON.parse(capture).installed, true)
+  win.localStorage.setItem('dsh.sessions.current', '{"sessionId":"s_next"}')
+  win.localStorage.setItem('token', 'never-persisted')
+  const read = JSON.parse(vm.runInNewContext(T.DESKTOP_UI_STATE_READ_SCRIPT, { window: win }))
+  assert.equal(read['dsh.sessions.current'], '{"sessionId":"s_next"}')
+  assert.equal(read['dsh.layout.widths'], snapshot['dsh.layout.widths'])
+  assert.equal(read.token, undefined)
+  assert.deepEqual(JSON.parse(JSON.stringify(T.uiStateEntriesOf({ ...snapshot, token: 'bad' }))), snapshot)
+})

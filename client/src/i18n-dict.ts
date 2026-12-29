@@ -333,6 +333,11 @@ const STRINGS = {
     '由本插件启动远端 DSH 时使用；0 表示随机端口。附着模式不使用此项。',
     'Used when this plugin launches the remote DSH; 0 keeps a random port. Ignored in attach modes.',
   ],
+  'wizard.localPort': ['Windows 本地 UI 端口', 'Windows local UI port'],
+  'wizard.localPortHint': [
+    '远端界面在 Windows 回环上的固定端口；0 表示首次连接自动分配并记住，重连和重启后保持不变。端口被占用时自动换一个并记住。',
+    'Stable Windows loopback port for the remote UI; 0 auto-picks and remembers one on first connect, keeping it across reconnects and restarts. A busy port falls back to another and remembers it.',
+  ],
   'wizard.portMappings': ['端口映射', 'Port mappings'],
   'wizard.portMappingsPlaceholder': ['例如：3080:8080, 5432', 'e.g. 3080:8080, 5432'],
   'wizard.portMappingsHint': [
@@ -393,6 +398,7 @@ const STRINGS = {
   ],
   'wizard.validationPort': ['端口应为 1-65535', 'The port must be 1–65535'],
   'wizard.validationRemotePort': ['远端端口应为 0-65535', 'The remote port must be 0–65535'],
+  'wizard.validationLocalPort': ['本地端口应为 0-65535', 'The local port must be 0–65535'],
   'wizard.validationPortMappings': [
     '映射格式应为 remotePort[:localPort]（端口 0-65535）',
     'Use remotePort[:localPort] (ports 0–65535)',

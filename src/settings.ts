@@ -86,6 +86,8 @@ export interface HostEntry {
   stalePolicy: StalePolicy
   /** Remote port for the plugin-managed remote DSH; 0 keeps the OS-assigned random port. */
   remotePort: number
+  /** Stable Windows loopback port for this host's UI tunnel; 0 asks the OS once and the chosen port is remembered. */
+  localPort: number
   /** Extra remote-port mappings kept while connected; empty keeps the old behavior. */
   portMappings: PortMapping[]
   /** Attach to an existing remote web instead of launching one (launch is the default). */
@@ -317,6 +319,7 @@ export function sanitizeHostEntry(
     hostKeyPolicy,
     stalePolicy,
     remotePort: numberIn(raw.remotePort, 0, 65535, existing?.remotePort ?? 0),
+    localPort: numberIn(raw.localPort, 0, 65535, existing?.localPort ?? 0),
     portMappings: readPortMappings(raw.portMappings, existing),
     attach: readAttachSettings(raw.attach, existing),
     pinnedFingerprint:

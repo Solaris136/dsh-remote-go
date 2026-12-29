@@ -231,7 +231,7 @@ test(
         const view = service.snapshot().hosts[0]
         assert.notEqual(view.remote.port, firstPort, 'the relaunch binds a new random port')
         assert.notEqual(view.remote.pid, firstPid, 'a new process backs the host')
-        assert.notEqual(view.remote.localPort, firstLocalPort, 'the tunnel is rebuilt')
+        assert.equal(view.remote.localPort, firstLocalPort, 'reconnect reuses the remembered local tunnel port')
         assert.equal(view.error, null)
         assert.equal(view.progress.code, 'ready')
         const url = service.openInfo(host.id).url

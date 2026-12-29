@@ -165,6 +165,7 @@ async function disposeCarrier(entry: MaybeCarrier) {
 }
 /** Hand one desktop guest back to the shell: injected row, DOM, then the lease itself. */
 async function disposeDesktopCarrier(entry: CarrierEntry) {
+  await flushDesktopUiState(entry)
   if (entry.rowInstalled === true) fireGuestScript(entry, 'window.__drgHostRow && window.__drgHostRow.destroy()')
   if (entry.root.parentNode !== null) entry.root.parentNode.removeChild(entry.root)
   const bridge = desktopBrowserBridge()

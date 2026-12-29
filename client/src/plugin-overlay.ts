@@ -164,9 +164,13 @@ function PluginOverlay(props: PluginOverlayProps) {
     if (remoteUrl !== null && remoteUrl.hostId === target && remoteUrl.viewRev === activeViewRev) return undefined
     if (activeStatus !== 'connected') return undefined
     let cancelled = false
-    api.openHost(target).then(
-      (opened) => {
-        if (!cancelled) setRemoteUrl({ hostId: target, url: opened.url, webUrl: opened.webUrl, viewRev: activeViewRev })
+    Promise.all([api.openHost(target), api.getUiState(target).catch((): UiStateView | null => null)]).then(
+      ([opened, uiState]) => {
+        if (cancelled) return
+        // Web carrier shares this local origin with DSH; seed its prefixed keys before the iframe boots. The proxy
+        // injects the same snapshot early inside the frame; seeding here makes that independent of HTML rewriting.
+        if (uiState !== null && carrierSurface() === 'web') seedLocalWebUiState(target, uiState.entries)
+        setRemoteUrl({ hostId: target, url: opened.url, webUrl: opened.webUrl, viewRev: activeViewRev })
       },
       (error) => {
         if (!cancelled) notify(errorMessage(error), 'error')

@@ -107,6 +107,11 @@ interface PortMapView {
   url: string
   status: 'active'
 }
+interface UiStateView {
+  version: 1
+  entries: Record<string, string>
+  savedAt: string
+}
 interface HostView {
   id: string
   name: string
@@ -120,6 +125,7 @@ interface HostView {
   passwordStorageAvailable: boolean
   jumpHost: string | null
   remotePort?: number
+  localPort?: number
   portMappings?: PortMappingView[]
   portMaps?: PortMapView[]
   attachMode?: 'launch' | 'url' | 'log'
@@ -356,6 +362,13 @@ interface CarrierEntry {
   captionApplied?: boolean
   sidebarCollapsed?: boolean | null
   sidebarStart?: string
+  /** Remote UI state persistence (desktop guest only). */
+  uiStateTimer?: TimerHandle | null
+  uiStateLast?: string
+  uiStateBusy?: boolean
+  uiStateSavePromise?: Promise<unknown> | null
+  uiStateRestoring?: boolean
+  uiStateReloads?: number
   /** Browser frame only. */
   frame?: HTMLIFrameElement
   errorLayer?: CarrierErrorLayer

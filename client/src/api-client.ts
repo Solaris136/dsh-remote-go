@@ -126,6 +126,35 @@ const api = {
     if (webUrl !== '' && !isValidViewPath(webUrl)) throw apiError(localErrorView('blocked-url'))
     return { url: payload.url, webUrl }
   },
+  /** Saved remote DSH UI localStorage for this host/remote scope, or null when none applies. */
+  async getUiState(hostId: string): Promise<UiStateView | null> {
+    const payload = await apiRequest<{ uiState?: unknown }>(hostPath(hostId, '/ui-state'))
+    const source = payload.uiState
+    if (!source || typeof source !== 'object') return null
+    const record = source as Record<string, unknown>
+    const entries = uiStateEntriesOf(record.entries)
+    if (entries === null) return null
+    return {
+      version: 1,
+      entries,
+      savedAt: typeof record.savedAt === 'string' ? record.savedAt : '',
+    }
+  },
+  /** Replace this host's remote UI localStorage snapshot. */
+  async saveUiState(hostId: string, entries: Record<string, string>): Promise<UiStateView | null> {
+    const payload = await apiRequest<{ uiState?: unknown }>(hostPath(hostId, '/ui-state'), {
+      method: 'PUT',
+      body: { entries },
+    })
+    const source = payload.uiState
+    if (!source || typeof source !== 'object') return null
+    const record = source as Record<string, unknown>
+    return {
+      version: 1,
+      entries: uiStateEntriesOf(record.entries) || {},
+      savedAt: typeof record.savedAt === 'string' ? record.savedAt : '',
+    }
+  },
   async acceptFingerprint(hostId: string, accept: boolean, remember: boolean, sha256: string) {
     return post(hostPath(hostId, '/fingerprint'), {
       accept: accept === true,

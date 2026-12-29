@@ -1,4 +1,4 @@
-# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.15）
+# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.16）
 
 > Host 插件（`src/`）与 Client 插件（`client.js`）之间的唯一协议，两侧都不得依赖对方的内部实现。
 > 基地址 `/dsh-remote-go/api`（挂在本机 DSH Web 服务同源路由下）；JSON 为 `application/json; charset=utf-8`（SSE 除外）。
@@ -124,6 +124,14 @@
 > `attachUrl` 永远不含 token 查询参数；log 模式从远端日志末行读取 `dsh web: http://127.0.0.1:<port>/?token=...`。
 > 附着模式跳过受管 Node/npx/启动/冲突流程，不停止、不重启、不拥有远端进程；其 `restart` / `stop-remote` 返回 409。
 > 新增错误码 `port-map-failed`（端口映射监听失败，detail/technical 含远端端口、本地端口与原因）与 `attach-failed`（URL/日志解析或探测失败）。
+>
+> **v2.16 变更（稳定 UI 隧道端口与远端界面状态持久化）**：`POST /hosts` / `HostView` 增加 `localPort`（本机回环 UI 隧道
+> 端口；0 = 首次连接自动选择并记住，重连与本地 DSH 重启沿用，冲突时自动换端口并记住）。新增
+> `GET/PUT /hosts/:id/ui-state`（按主机隔离的远端 DSH `localStorage` 快照，仅接受 `dsh.*` / `dsh-*` 的字符串键值，
+> 上限 128 项 / 单值 8000 字符 / 总计 300000 字符）与 `GET /hosts/:id/ui-state.js`（Web 载体在 DSH 启动前恢复/回写
+> `localStorage` 的同源引导脚本）。Web 代理对 `text/html` 的 200/203 GET 响应在 `<head>` 内注入该脚本标签并去掉
+> `content-length` / `content-encoding`。主机删除会清理快照；快照作用域包含主机地址/端口/用户名、launch profile 或
+> attach 目标，任一项变化后旧快照不再可见。
 
 ## 0. 通用类型
 
@@ -231,6 +239,7 @@ interface HostView {
   passwordStorageAvailable: boolean  // 本机是否有可用的凭据存储（HostView 与 StateView 同值）
   jumpHost: string | null
   remotePort?: number                  // 受管启动的 --port；0 = OS 随机端口（v2.15）
+  localPort?: number                   // 稳定 Windows 回环 UI 隧道端口；0 = 首次连接自动选择并记住（v2.16）
   portMappings?: { remotePort: number; localPort: number }[]  // 额外远端端口映射；localPort 0 = 自动（v2.15）
   portMaps?: { remotePort: number; requestedLocalPort: number; localPort: number; url: string; status: 'active' }[]  // 当前连接的 Windows 回环监听（v2.15）
   attachMode?: 'launch' | 'url' | 'log'  // 远端 DSH 来源（v2.15）
@@ -579,13 +588,13 @@ client                          Host
 `SettingsView.defaultKeyPath` 补齐；密码不经此接口传输（用 `POST /hosts/:id/password` 或 `connect` 的请求体）。
 把已保存密码的主机改成密钥认证时，Host 会删除该主机的密码记录；`DELETE /hosts/:id` 同理。
 `keepAlive` / `idleMinutes` / `autoReconnect` / `hostKeyPolicy` 也随主机条目一起保存（不再有单独的 keepalive 端点）。
-v2.15 还随主机保存 `remotePort`、`portMappings` 与 `attach`（`{ mode, url, logPath }`）；`attach.url` 中的 `token` 查询参数只提取并存入
+v2.15 还随主机保存 `remotePort`、`portMappings` 与 `attach`（`{ mode, url, logPath }`）；v2.16 增加 `localPort`（省略时保留原值）。`attach.url` 中的 `token` 查询参数只提取并存入
 DSH 凭据存储，不会写回主机配置；`attach` 省略时保留原值，`portMappings` 省略时保留原值，`remotePort` 省略时保留原值。
 ```json
 { "host": { "id": "h_xxx", "name": "构建服务器", "address": "my-server", "port": 22, "username": "ubuntu",
   "auth": { "type": "key", "keyPath": "~/.ssh/id_rsa" }, "jumpHost": null, "keepAlive": "keep",
   "idleMinutes": 15, "autoReconnect": true, "hostKeyPolicy": "first-use", "stalePolicy": "ask",
-  "remotePort": 0, "portMappings": [{ "remotePort": 3080, "localPort": 0 }],
+  "remotePort": 0, "localPort": 0, "portMappings": [{ "remotePort": 3080, "localPort": 0 }],
   "attach": { "mode": "launch", "url": null, "logPath": null } } }
 ```
 `keepAlive` / `idleMinutes` / `autoReconnect` / `hostKeyPolicy` / `stalePolicy` 编辑时省略表示保留原值。响应
@@ -707,6 +716,19 @@ DSH 凭据存储，不会写回主机配置；`attach` 省略时保留原值，`
   session cookie 收进 Host 侧，不交给浏览器。
 - 两个地址都绑定这一次连接；断开、重连、本地重启或远端重挂后旧 URL 失效（`RemoteView.viewRev` 变化即为信号）。
 
+### `GET /hosts/:id/ui-state` 与 `PUT /hosts/:id/ui-state`（v2.16）
+读取/替换当前主机远端 DSH 界面的 `localStorage` 快照。`GET` 返回 `{ ok: true, uiState: { version: 1, entries, savedAt } | null }`；
+`PUT` 请求体 `{ "entries": { "dsh.layout.widths": "..." } }`，返回 `{ ok: true, uiState }`。只保存 `dsh.*` / `dsh-*`
+的字符串偏好（宽度、工作区排序/分组、上次会话等），忽略其他键；超限返回 400 `invalid-input`。快照按主机 id 存储，并以
+主机地址/端口/用户名 + launch profile 或 attach URL/日志路径作为作用域；作用域变化时旧快照不可见，下次写入从新作用域开始。
+快照是完整替换（不是逐键合并）；`GET` 不返回其他主机或其他作用域的状态。删除主机时一并删除。
+
+### `GET /hosts/:id/ui-state.js`（v2.16，同源脚本）
+`text/javascript`、`no-store` 的引导脚本，供 Web 载体代理注入到远端 DSH 的 HTML 中：在远端前端 bundle 执行前把快照写入
+该主机前缀 `drg:<hostId>:` 的 `localStorage`，接管 `localStorage`（保持原有按主机分区）并把后续 `dsh.*` 改动 `PUT` 回
+`/ui-state`（120ms 合并，`pagehide` / `beforeunload` 用 `keepalive` 刷出）。脚本与 `/ui-state` 一样要求本机 DSH 的浏览器
+会话；未知主机返回惰性脚本，不暴露状态。`rev` 查询参数仅用于区分快照版本，服务端 `Cache-Control: no-store`。
+
 ### 远端界面同源代理（`/dsh-remote-go/remote/<hostId>/`）
 浏览器半端没有 guest 能力，故远端界面以同源 iframe 承载。该前缀**不是** JSON API，也不属于 `API_PREFIX`：
 - 前缀路由把 `/<hostId>/<rest>` 去掉前缀后转发到**该主机当前隧道**的 `/<rest>`（含 query）；
@@ -732,6 +754,9 @@ DSH 凭据存储，不会写回主机配置；`attach` 省略时保留原值，`
   `nel`、`permissions-policy`、`alt-svc`：远端不得通过本机 origin 清本地 cookie / 存储或改写浏览器策略。
   **WebSocket 的 101 响应头同样过这套策略**（只解析响应头，帧原样流转；`Connection` / `Upgrade` /
   `Sec-WebSocket-*` 保留），因此远端也不能借握手把 `Set-Cookie` 或策略头塞给浏览器。
+- 对 `text/html` 的 `GET` 成功响应（200/203），代理在 `<head>` 后（或首个脚本/正文前）注入该主机的
+  `/dsh-remote-go/api/hosts/<hostId>/ui-state.js` 标签，并移除 `content-length` / `content-encoding` 以重新分帧；
+  正文超过 4 MiB 时不注入（502）。其他内容类型与非 GET 响应原样流转。
 - 上游 30s 内没有响应头（连接已建立但对端不回答）即 **502**，并同时销毁两侧连接；升级握手同样有 30s 超时。
   已建立的响应流不受该超时影响（SSE / 大文件可以合法地长时间空闲）。
 - 远端 DSH 唯一的 WebSocket 路由 `/api/remote.mux` 以**每主机一条精确升级路由**的形式注册

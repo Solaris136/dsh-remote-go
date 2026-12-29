@@ -188,6 +188,11 @@ export function createApi(options: ApiOptions): Api {
       return { ok: true, ...(await service.cleanupOrphans(id, pids)) }
     },
     'GET open': (id) => ({ ok: true, ...service.openInfo(id) }),
+    'GET ui-state': async (id) => ({ ok: true, uiState: await service.getUiState(id) }),
+    'PUT ui-state': async (id, req) => {
+      const body = await readJson(req)
+      return { ok: true, uiState: await service.saveUiState(id, body.entries) }
+    },
     'POST activate': (id) => {
       service.setActiveHost(id)
       return { ok: true }
@@ -269,6 +274,26 @@ export function createApi(options: ApiOptions): Api {
       const routeKey = `${method} ${path}`
       if (Object.hasOwn(ROUTES, routeKey)) {
         sendJson(res, 200, await ROUTES[routeKey](req, url))
+        return
+      }
+      // The Web carrier's early storage bootstrap is script, not JSON: same prefix, same route auth, same origin.
+      if (method === 'GET' && segments[0] === 'hosts' && segments.length === 3 && segments[2] === 'ui-state.js') {
+        let id = ''
+        try {
+          id = decodeURIComponent(segments[1])
+        } catch {
+          throw errors.invalidInput('id', {
+            zh: '主机 id 不是合法的 URL 编码。',
+            en: 'The host id is not valid URL encoding.',
+          })
+        }
+        const script = await service.uiStateScript(id)
+        res.writeHead(200, {
+          'content-type': 'application/javascript; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-length': Buffer.byteLength(script),
+        })
+        res.end(script)
         return
       }
       const host = hostHandler(path, method)

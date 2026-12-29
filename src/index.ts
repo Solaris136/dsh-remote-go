@@ -13,6 +13,7 @@ import { createSecretStore } from './secrets.js'
 import { createStateMedium } from './state-medium.js'
 import { HostStore, resolveDshHome, resolveStateDir } from './store.js'
 import { registerHostTools, type ToolContext } from './tools.js'
+import { webUiStateScriptTag } from './ui-state.js'
 import { messageOf } from './util.js'
 /** DSH's per-route authentication verdict (0.3.0+). `required` is the kernel's default; `anonymous` lets the request
  * reach the handler with no peer, which is what the stateless health probe needs. */
@@ -111,6 +112,7 @@ export function apply(ctx: PluginContext, config: PluginConfig = {}): RemoteGoSe
     getOrigin,
     resolveHost: (id: string) => service.webViewTarget(id),
     onUpstreamError: (id: string) => service.noteUpstreamFailure(id),
+    uiStateTag: (id: string) => webUiStateScriptTag(id, null),
     logger,
   })
   ctx.effect(() => {

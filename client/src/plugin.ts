@@ -168,6 +168,13 @@ const __test = Object.assign(
   { createLoadGuard, isValidLoopbackUrl, loadTimeoutMs: CARRIER_LOAD_TIMEOUT_MS, captionMenuStart, withTimeout },
   { STRINGS, zh, en, interpolate, makeFallbackT, localeKey: dictionaryKey, localeOf },
   { translatorOf, resolveText, resolveTextList, LOCAL_ERRORS },
+  {
+    uiStateEntriesOf,
+    seedLocalWebUiState,
+    desktopUiStateRestoreScript,
+    DESKTOP_UI_STATE_CAPTURE_SCRIPT,
+    DESKTOP_UI_STATE_READ_SCRIPT,
+  },
 )
 const __drgExport = {
   inject: ['slots', 'locale'],

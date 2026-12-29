@@ -33,6 +33,113 @@ interface DesktopCarrierEntry extends CarrierEntry {
   readyWaiters: ((value: boolean) => void)[]
   revealToken: number
   installAttempts?: number
+  /** Remote UI snapshot persistence: poll timer, last sent canonical JSON, reload once after hydration. */
+  uiStateTimer?: TimerHandle | null
+  uiStateLast?: string
+  uiStateBusy?: boolean
+  uiStateSavePromise?: Promise<unknown> | null
+  uiStateRestoring?: boolean
+  uiStateReloads?: number
+}
+const UI_STATE_POLL_MS = 500
+function canonicalUiState(entries: Record<string, string>): string {
+  const sorted: Record<string, string> = {}
+  for (const key of Object.keys(entries).sort()) sorted[key] = entries[key]
+  return JSON.stringify(sorted)
+}
+/** Queue one save per host, ignoring unchanged snapshots; a failed write leaves the next poll free to retry. */
+function queueDesktopUiStateSave(entry: DesktopCarrierEntry, entries: Record<string, string> | null) {
+  if (entries === null) return
+  const serialized = canonicalUiState(entries)
+  if (entry.uiStateLast === serialized) return
+  entry.uiStateLast = serialized
+  const save = (entry.uiStateSavePromise || Promise.resolve())
+    .then(() => api.saveUiState(entry.hostId, entries))
+    .catch(() => {
+      if (entry.uiStateLast === serialized) entry.uiStateLast = ''
+    })
+  entry.uiStateSavePromise = save
+}
+function stopDesktopUiStatePoll(entry: DesktopCarrierEntry) {
+  if (entry.uiStateTimer !== null && entry.uiStateTimer !== undefined && typeof clearInterval === 'function') {
+    clearInterval(entry.uiStateTimer)
+  }
+  entry.uiStateTimer = null
+}
+/** Read the guest snapshot through the injected wrapper and persist it when it changed. */
+async function pollDesktopUiState(entry: DesktopCarrierEntry) {
+  if (entry.uiStateBusy === true) return
+  entry.uiStateBusy = true
+  try {
+    const raw = await runGuestScript(entry, DESKTOP_UI_STATE_READ_SCRIPT, '')
+    queueDesktopUiStateSave(entry, uiStateEntriesOf(raw))
+  } finally {
+    entry.uiStateBusy = false
+  }
+}
+async function startDesktopUiStatePoll(entry: DesktopCarrierEntry) {
+  if (entry.uiStateBusy === true) return
+  entry.uiStateBusy = true
+  let snapshot = ''
+  try {
+    snapshot = await runGuestScript(entry, DESKTOP_UI_STATE_CAPTURE_SCRIPT, '')
+  } finally {
+    entry.uiStateBusy = false
+  }
+  let parsed: unknown = null
+  try {
+    parsed = typeof snapshot === 'string' && snapshot !== '' ? JSON.parse(snapshot) : null
+  } catch (_error) {
+    parsed = null
+  }
+  if (parsed && typeof parsed === 'object') {
+    const record = parsed as { snapshot?: unknown }
+    queueDesktopUiStateSave(entry, uiStateEntriesOf(record.snapshot))
+  }
+  stopDesktopUiStatePoll(entry)
+  if (typeof setInterval !== 'function') return
+  entry.uiStateTimer = setInterval(() => {
+    void pollDesktopUiState(entry)
+  }, UI_STATE_POLL_MS)
+  unrefTimer(entry.uiStateTimer)
+}
+/** Save the guest's latest state before a navigation or teardown removes the document. */
+async function flushDesktopUiState(entry: MaybeCarrier) {
+  if (!entry || entry.kind !== 'desktop') return
+  const desktop = entry as DesktopCarrierEntry
+  stopDesktopUiStatePoll(desktop)
+  const raw = await runGuestScript(desktop, DESKTOP_UI_STATE_READ_SCRIPT, '')
+  queueDesktopUiStateSave(desktop, uiStateEntriesOf(raw))
+  try {
+    await desktop.uiStateSavePromise
+  } catch (_error) {
+    // swallow-ok: teardown continues even when the last state request fails
+  }
+}
+/** Restore the saved snapshot into the guest; if it changed storage, reload once so DSH boots from the restored keys. */
+async function hydrateDesktopUiState(entry: DesktopCarrierEntry) {
+  if (entry.uiStateRestoring === true) return
+  entry.uiStateRestoring = true
+  try {
+    const saved = await api.getUiState(entry.hostId).catch((): UiStateView | null => null)
+    if (entry.uiStateReloads === undefined) entry.uiStateReloads = 0
+    const snapshot = saved ? saved.entries : null
+    if (snapshot !== null) {
+      const changed = await runGuestScript(entry, desktopUiStateRestoreScript(snapshot), false)
+      if (changed === true && (entry.uiStateReloads || 0) < 1) {
+        entry.uiStateReloads = (entry.uiStateReloads || 0) + 1
+        try {
+          entry.view.reload()
+        } catch (_error) {
+          // swallow-ok: a detached guest is already gone; polling below still starts on the current document
+        }
+        return
+      }
+    }
+    await startDesktopUiStatePoll(entry)
+  } finally {
+    entry.uiStateRestoring = false
+  }
 }
 async function createDesktopCarrier(
   hostId: string,
@@ -96,10 +203,18 @@ async function createDesktopCarrier(
     failed: false,
   }
   let navigated = false
+  let readyCount = 0
   view.addEventListener('dom-ready', () => {
-    if (entry.view !== view || navigated) return
-    navigated = true
-    view.loadURL(entry.url).catch(() => {})
+    readyCount += 1
+    if (entry.view !== view) return
+    if (readyCount === 1) {
+      if (navigated) return
+      navigated = true
+      view.loadURL(entry.url).catch(() => {})
+      return
+    }
+    // The committed remote document: restore saved UI state before DSH reads it, reloading once when needed.
+    void hydrateDesktopUiState(entry)
   })
   // Every committed navigation drops the injected marker: re-apply it before the first paint and forget the old rail.
   view.addEventListener('dom-ready', () => {

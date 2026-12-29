@@ -24,7 +24,10 @@ const DOMAIN_SPEC = {
   name: 'dsh_remote_go',
   version: 1,
   tables: {},
-  global: { schema: PASSTHROUGH, initial: { hosts: [] as unknown[], settings: null as unknown } },
+  global: {
+    schema: PASSTHROUGH,
+    initial: { hosts: [] as unknown[], settings: null as unknown, uiState: {} as Record<string, unknown> },
+  },
 }
 
 interface LegacyReadResult {
@@ -69,13 +72,14 @@ function asDocument(value: unknown): StateDocument {
   return {
     hosts: Array.isArray(record.hosts) ? record.hosts : [],
     settings: record.settings ?? null,
+    uiState: record.uiState !== null && typeof record.uiState === 'object' ? record.uiState : {},
   }
 }
 
 /** Whether the domain still holds its initial value, i.e. this plugin never wrote a document. */
 function isInitial(value: unknown): boolean {
   const document = asDocument(value)
-  return document.hosts.length === 0 && document.settings === null
+  return document.hosts.length === 0 && document.settings === null && Object.keys(document.uiState ?? {}).length === 0
 }
 
 export interface StateMediumOptions {

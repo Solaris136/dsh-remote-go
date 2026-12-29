@@ -63,6 +63,7 @@ interface HostInputBody {
   stalePolicy: string
   jumpHost?: string
   remotePort: number
+  localPort: number
   portMappings: PortMappingView[]
   attach: { mode: string; url: string | null; logPath: string | null }
   id?: string
@@ -115,6 +116,7 @@ function buildHostInput(draft: HostDraftForm, hostId: string | undefined, includ
         ? draft.stalePolicy
         : 'ask',
     remotePort: toInt(draft.remotePort, 0),
+    localPort: toInt(draft.localPort, 0),
     portMappings: parsePortMappingsText(draft.portMappings) || [],
     attach: {
       mode: draft.attachMode === 'url' || draft.attachMode === 'log' ? draft.attachMode : 'launch',
@@ -145,6 +147,10 @@ function validateHostDraft(draft: HostDraftForm, options: HostDraftValidationOpt
   const remotePort = toInt(draft.remotePort, NaN)
   if (!Number.isInteger(remotePort) || remotePort < 0 || remotePort > 65535) {
     return fieldError('remotePort', 'wizard.validationRemotePort')
+  }
+  const localPort = toInt(draft.localPort, NaN)
+  if (!Number.isInteger(localPort) || localPort < 0 || localPort > 65535) {
+    return fieldError('localPort', 'wizard.validationLocalPort')
   }
   if (parsePortMappingsText(draft.portMappings) === null) {
     return fieldError('portMappings', 'wizard.validationPortMappings')
@@ -211,6 +217,7 @@ function initialDraft(mode: string, host: HostLike | null, settings: SettingsVie
     hostKeyPolicy: source.hostKeyPolicy || defaults.hostKeyPolicy || 'first-use',
     stalePolicy: editing ? source.stalePolicy || 'ask' : 'ask',
     remotePort: typeof source.remotePort === 'number' ? source.remotePort : 0,
+    localPort: typeof source.localPort === 'number' ? source.localPort : 0,
     portMappings: formatPortMappings(source.portMappings),
     attachMode: source.attachMode === 'url' || source.attachMode === 'log' ? source.attachMode : 'launch',
     attachUrl: typeof source.attachUrl === 'string' ? source.attachUrl : '',

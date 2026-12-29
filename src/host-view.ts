@@ -39,6 +39,8 @@ export interface HostView {
   jumpHost: string | null
   /** Remote port for a plugin-managed launch; 0 keeps the OS-assigned random port. */
   remotePort: number
+  /** Stable Windows loopback port for the UI tunnel; 0 means it will be picked on the next connect. */
+  localPort: number
   /** Configured extra remote-port mappings (localPort 0 = automatic). */
   portMappings: PortMapping[]
   /** Active Windows loopback mappings while connected; derived from the live listeners. */
@@ -99,6 +101,7 @@ export function hostView(runtime: HostRuntime, ctx: HostViewContext, options: Ho
     passwordStorageAvailable: ctx.passwordStorageAvailable,
     jumpHost: entry.jumpHost ?? null,
     remotePort: typeof entry.remotePort === 'number' ? entry.remotePort : 0,
+    localPort: typeof entry.localPort === 'number' ? entry.localPort : 0,
     portMappings: Array.isArray(entry.portMappings)
       ? entry.portMappings.map((mapping) => ({ remotePort: mapping.remotePort, localPort: mapping.localPort }))
       : [],

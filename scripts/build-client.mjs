@@ -34,6 +34,7 @@ const SOURCES = [
   'switcher',
   'guest-host-row',
   'guest-tools',
+  'ui-state',
   'guest-storage',
   'carrier-pool',
   'carrier-install',
