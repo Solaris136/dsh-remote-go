@@ -38,6 +38,38 @@ function waitForGuestPaint(entry: MaybeCarrier, timeoutMs: number): Promise<bool
     .then((value) => value === 'ok' || value === 'no-raf')
   return withTimeout(painted, timeoutMs).then((paintedNow) => paintedNow === true)
 }
+/** Move keyboard focus into the guest that is now the active host: its shortcut handlers own the keys. */
+function focusCarrierGuest(entry: CarrierEntry) {
+  try {
+    if (entry.kind === 'desktop') {
+      if (entry.view && typeof entry.view.focus === 'function') entry.view.focus()
+      return
+    }
+    if (!entry.frame) return
+    if (typeof entry.frame.focus === 'function') entry.frame.focus()
+    if (entry.frame.contentWindow && typeof entry.frame.contentWindow.focus === 'function') {
+      entry.frame.contentWindow.focus()
+    }
+  } catch (_error) {
+    // swallow-ok: a detached or hidden guest cannot take focus; the next switch retries
+  }
+}
+/** Give focus back to the local DSH page when the remote host stops being the active one. */
+function blurCarrierGuest(entry: CarrierEntry) {
+  try {
+    if (entry.kind === 'desktop') {
+      if (entry.view && typeof entry.view.blur === 'function') entry.view.blur()
+      return
+    }
+    if (!entry.frame) return
+    if (entry.frame.contentWindow && typeof entry.frame.contentWindow.blur === 'function') {
+      entry.frame.contentWindow.blur()
+    }
+    if (typeof entry.frame.blur === 'function') entry.frame.blur()
+  } catch (_error) {
+    // swallow-ok: a detached frame cannot hold focus anyway
+  }
+}
 function markCarrierReady(entry: MaybeCarrier) {
   if (entry === null || entry === undefined) return
   entry.ready = true
@@ -60,12 +92,14 @@ async function revealCarrier(entry: CarrierEntry) {
   entry.root.style.display = ''
   entry.root.style.opacity = '0'
   entry.root.style.pointerEvents = 'none'
+  focusCarrierGuest(entry)
   await nextLocalFrame()
   await entry.backend.waitReady(entry)
   await nextLocalFrame()
   if (entry.revealToken !== token || carrierPool.current !== entry.hostId) return
   entry.root.style.pointerEvents = ''
   entry.root.style.opacity = ''
+  focusCarrierGuest(entry)
 }
 async function showOverlayNow(hostId: string, options: CarrierShowOptions): Promise<CarrierShowResult> {
   const url = typeof options.url === 'string' ? options.url : ''
@@ -105,6 +139,7 @@ async function showOverlayNow(hostId: string, options: CarrierShowOptions): Prom
   for (const other of carrierPool.entries) {
     if (other === entry) continue
     other.root.style.display = 'none'
+    blurCarrierGuest(other)
     // Only the visible frame owns the tab: a warm hidden guest must not rename the local page.
     if (other.kind === 'web') stopTitleBridge(other)
   }
@@ -130,6 +165,8 @@ async function showOverlayNow(hostId: string, options: CarrierShowOptions): Prom
 function hideOverlays() {
   carrierPool.wanted = null
   if (carrierPool.current === null) return
+  const current = shownCarrier()
+  if (current) blurCarrierGuest(current)
   stopHostRowPoll()
   for (const entry of carrierPool.entries) {
     entry.root.style.display = 'none'
@@ -150,6 +187,7 @@ async function disposeCarrier(entry: MaybeCarrier) {
   // The window that filled the page is going away, so the local page is next and the row has to follow here as well.
   // React state cannot clear it: a disconnect arrives through a subscription whose closure holds the target from mount.
   const wasShown = carrierPool.current === entry.hostId
+  if (wasShown) blurCarrierGuest(entry)
   if (wasShown) {
     carrierPool.current = null
     ownCaptionBand(null, false)
@@ -192,6 +230,8 @@ async function closeCarrier(hostId: string) {
 async function closeOverlay() {
   stopHostRowPoll()
   const hosts = carrierPool.entries.map((entry) => entry.hostId)
+  const current = shownCarrier()
+  if (current) blurCarrierGuest(current)
   // Closing the whole window releases every guest, so none of them may keep the tab title (issue #94).
   for (const entry of carrierPool.entries) if (entry.kind === 'web') stopTitleBridge(entry)
   restoreLocalTitle()

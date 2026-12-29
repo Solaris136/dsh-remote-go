@@ -1557,6 +1557,42 @@ test('a restarted attach re-navigates the warm carrier even when the URL repeats
   }
 })
 
+test('switching hosts moves keyboard focus to the active guest and restores local focus on hide', async () => {
+  const { doc, local } = takeoverPage()
+  const originalCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag)
+    if (tag === 'webview' || tag === 'iframe') {
+      node.focus = () => {
+        node.focusCalls = (node.focusCalls || 0) + 1
+      }
+      node.blur = () => {
+        node.blurCalls = (node.blurCalls || 0) + 1
+      }
+    }
+    return node
+  }
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const a = carrierView(carrierRoot(doc, 'h_a'))
+    assert.ok(a, 'h_a guest must mount')
+    assert.ok((a.focusCalls || 0) > 0, 'opening a host focuses its guest so shortcuts reach it')
+    a.focusCalls = 0
+    await local.carrier.open({ hostId: 'h_b', url: 'http://127.0.0.1:43210/?token=b' })
+    const b = carrierView(carrierRoot(doc, 'h_b'))
+    assert.ok(b, 'h_b guest must mount')
+    assert.ok((b.focusCalls || 0) > 0, 'the newly selected host receives focus')
+    assert.ok((a.blurCalls || 0) > 0, 'the previously shown guest releases focus')
+    b.focusCalls = 0
+    await local.carrier.open({ hostId: 'h_b' })
+    assert.equal(b.focusCalls, 0, 'showing an already active host must not steal focus from its page')
+    local.carrier.hide()
+    assert.ok((b.blurCalls || 0) > 0, 'hiding the remote overlay returns focus to local DSH')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
 test('the takeover carrier hands the window to the guest and injects the switcher', async () => {
   const { doc, local, released } = takeoverPage()
   const hosts = [
