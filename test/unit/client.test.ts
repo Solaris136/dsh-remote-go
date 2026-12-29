@@ -3825,6 +3825,7 @@ test('the desktop caption lifts the conversation header into the top band withou
       '[class*=',
       '_centerCol',
       'overflow:visible!important;',
+      'div:has(header[data-window-drag]){overflow:visible!important;}',
     ]) {
       assert.ok(topbar.includes(rule), 'missing topbar rule: ' + rule)
     }

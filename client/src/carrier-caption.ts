@@ -287,6 +287,9 @@ const GUEST_TOPBAR_CSS = [
   // The center column clips its rounded box and starts below the frame titlebar padding: let the lifted
   // header paint and receive clicks above that band without moving the sidebar below it.
   'html[data-windows-titlebar]:not([data-fullscreen]) [class*="_centerCol"]:has(header[data-window-drag]){overflow:visible!important;}',
+  // DSH's conversation root starts below the titlebar band and clips its children: the lifted header is
+  // 40px above that box, so every clipping wrapper between the center column and the header must open.
+  'html[data-windows-titlebar]:not([data-fullscreen]) [class*="_centerCol"] div:has(header[data-window-drag]){overflow:visible!important;}',
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>[data-conversation-header-leading]{',
   'flex:none!important;margin:0!important;',
   '}',
