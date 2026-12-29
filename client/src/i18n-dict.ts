@@ -346,12 +346,13 @@ const STRINGS = {
   ],
   'wizard.attachMode': ['远端 DSH 来源', 'Remote DSH source'],
   'wizard.attachModeHint': [
-    '默认由本插件启动远端 DSH；也可以附着到远端已运行的 DSH，不会停止或重启它。',
-    'By default this plugin launches the remote DSH; you can attach to an already-running one instead (it is never stopped or restarted).',
+    '默认由本插件启动远端 DSH；也可以附着到远端已运行的 DSH（URL、日志或自定义命令）。附着模式不会自行停止或重启远端实例；若配置了重启/停止命令，卡片上的对应按钮会经 SSH 执行它们。',
+    'By default this plugin launches the remote DSH; you can attach to an already-running one instead (URL, log or a custom command). Attach modes never stop or restart the remote instance on their own; when restart/stop commands are configured, the matching card actions run them over SSH.',
   ],
   'wizard.attachModeLaunch': ['由本插件启动', 'Launch with this plugin'],
   'wizard.attachModeUrl': ['附着：已有地址 (URL)', 'Attach: existing URL'],
   'wizard.attachModeLog': ['附着：远端日志', 'Attach: remote log'],
+  'wizard.attachModeCommand': ['附着：自定义命令', 'Attach: custom command'],
   'wizard.attachUrl': ['远端 launch URL', 'Remote launch URL'],
   'wizard.attachUrlPlaceholder': ['http://127.0.0.1:3080/?token=...', 'http://127.0.0.1:3080/?token=...'],
   'wizard.attachUrlHint': [
@@ -363,6 +364,24 @@ const STRINGS = {
   'wizard.attachLogPathHint': [
     '从日志末尾读取最新的 dsh web: http://127.0.0.1:<port>/?token=... 一行；不会启动新实例。',
     'Reads the latest dsh web: http://127.0.0.1:<port>/?token=... line from the log tail; no new instance is launched.',
+  ],
+  'wizard.attachCommand': ['远端附着命令', 'Remote attach command'],
+  'wizard.attachCommandPlaceholder': ['dsh_web url --json', 'dsh_web url --json'],
+  'wizard.attachCommandHint': [
+    '经 SSH exec 执行的远端 shell 命令（仅标准输入输出、无交互），例如 dsh_web url --json 或 dsh_web url。输出优先读取含 ok/url 的 JSON 行，否则取最后一个带 token 的回环 http(s) 地址；每次连接、重连和重启后重新执行。token 只写入 DSH 凭据存储或内存，不写入主机配置、状态或日志。',
+    'Remote shell command run over SSH exec, stdio only and non-interactive, e.g. dsh_web url --json or dsh_web url. Output prefers a JSON line with ok/url, otherwise the last loopback http(s) URL carrying a token; it runs again on every connect, reconnect and restart. The token only goes to the DSH credential store or memory, never host config, state or logs.',
+  ],
+  'wizard.attachRestartCommand': ['远端重启命令（可选）', 'Remote restart command (optional)'],
+  'wizard.attachRestartCommandPlaceholder': ['dsh_web restart', 'dsh_web restart'],
+  'wizard.attachRestartCommandHint': [
+    '配置后，「重启」会经 SSH 执行该命令，再重新解析附着地址并刷新 token（不另起本插件的实例）。留空则按模式使用原有行为。',
+    'When set, Restart runs this command over SSH and then resolves the attach target again for a fresh token/URL (never launching another plugin instance). Leave empty for the mode’s original behavior.',
+  ],
+  'wizard.attachStopCommand': ['远端停止命令（可选）', 'Remote stop command (optional)'],
+  'wizard.attachStopCommandPlaceholder': ['dsh_web stop', 'dsh_web stop'],
+  'wizard.attachStopCommandHint': [
+    '配置后，「关闭远端 DSH」会经 SSH 执行该命令；成功后断开并清理本地隧道。留空则按模式使用原有行为。',
+    'When set, Stop remote runs this command over SSH; on success the local tunnel is closed and cleaned up. Leave empty for the mode’s original behavior.',
   ],
   'wizard.keepAlive': ['远端存活策略', 'Remote keep-alive'],
   'wizard.keepAliveKeep': ['保持运行（推荐）', 'Keep running (recommended)'],
@@ -405,6 +424,11 @@ const STRINGS = {
   ],
   'wizard.validationAttachUrl': ['请填写远端已有 DSH 的 launch URL', 'Enter the launch URL of the existing remote DSH'],
   'wizard.validationAttachLogPath': ['请填写远端日志文件路径', 'Enter the remote log file path'],
+  'wizard.validationAttachCommand': ['请填写远端附着命令', 'Enter the remote attach command'],
+  'wizard.validationAttachCommandLength': [
+    '远端命令不能超过 1024 个字符',
+    'Remote commands must be at most 1024 characters',
+  ],
   'wizard.validationUsername': ['请填写用户名', 'Enter a user name'],
   'wizard.validationKeyPath': ['请填写密钥文件路径', 'Enter the key file path'],
   'wizard.validationPassword': ['请输入密码，或改用密钥文件', 'Enter the password, or switch to a key file'],

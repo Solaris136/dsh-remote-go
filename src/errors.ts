@@ -243,14 +243,14 @@ const CATALOGUE = {
   'attach-failed': {
     title: say('无法附着已有的远端 DSH', 'Could not attach to the existing remote DSH'),
     detail: say(
-      '未能从配置的地址或远端日志中取得可用的远端 DSH 访问地址与 token。',
-      'No usable remote DSH address and token could be obtained from the configured URL or remote log file.',
+      '未能从配置的地址、远端日志或远端附着命令中取得可用的远端 DSH 访问地址与 token。',
+      'No usable remote DSH address and token could be obtained from the configured URL, remote log file or attach command.',
     ),
     steps: [
       ['确认远端 DSH 正在运行并监听 127.0.0.1', 'Confirm the existing remote DSH is running on 127.0.0.1'],
       [
-        '提供包含最新 token 的 launch URL，或在日志模式填写会打印 dsh web: 行的远端日志路径',
-        'Provide a launch URL with the current token, or use log mode with a remote log file that prints a dsh web: line',
+        '提供包含最新 token 的 launch URL、会打印 dsh web: 行的远端日志路径，或输出最新回环 URL/JSON 的附着命令',
+        'Provide a launch URL with the current token, a remote log file that prints a dsh web: line, or an attach command that outputs the current loopback URL/JSON',
       ],
     ],
   },

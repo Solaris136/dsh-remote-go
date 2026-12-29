@@ -1,6 +1,7 @@
 /** Attach to an already running remote DSH web: resolve its port and launch token from the host's attach URL
- *  (with the token kept in the credential store or memory) or from the last `dsh web:` line in a configured remote
- *  log file. Nothing here launches or stops a remote process. */
+ *  (with the token kept in the credential store or memory), the last `dsh web:` line in a configured remote log
+ *  file, or the output of a configured remote shell command. Nothing here launches or stops a remote process. */
+import { ATTACH_COMMAND_TIMEOUT_MS } from '../constants.js'
 import type { RemoteDeps, Store } from '../context.js'
 import { errors } from '../errors.js'
 import type { HostRuntime } from '../host-runtime.js'
@@ -8,13 +9,16 @@ import { isUiUp } from '../remote-proc.js'
 import { parseWebLine } from '../remote-web/resolve.js'
 import { attachModeOf } from '../settings.js'
 import { isLoopbackHost, isPid, messageOf, shellQuote } from '../util.js'
+import { parseAttachCommandOutput, runRemoteCommand } from './attach-command.js'
 
 export interface AttachedWebTarget {
   port: number
   token: string
-  source: 'url' | 'log'
+  source: 'url' | 'log' | 'command'
   /** The remote port as declared by the URL/log line (always equals port). */
   urlHost: string
+  /** The remote DSH pid when the command output reported one; null for URL/log attach. */
+  pid?: number | null
 }
 
 function failAttach(zh: string, en: string, technical: string): never {
@@ -33,6 +37,88 @@ export async function resolveAttachWeb(ctx: Store & RemoteDeps, runtime: HostRun
   const mode = attachModeOf(runtime.entry)
   const ssh = runtime.ssh
   if (!ssh || ssh.connected !== true) throw errors.network()
+  if (mode === 'command') {
+    const command = runtime.entry.attach?.command
+    if (typeof command !== 'string' || command.trim() === '') {
+      failAttach(
+        '命令附着模式需要配置远端附着命令。',
+        'Command attach mode needs a remote attach command.',
+        'reason=command-missing',
+      )
+    }
+    // SSH exec is stdio-only (no TTY): the command cannot prompt, and its output is bounded in time and size.
+    const result = await runRemoteCommand(ssh, command, { timeoutMs: ATTACH_COMMAND_TIMEOUT_MS })
+    const parsed = parseAttachCommandOutput(result.stdout)
+    if (result.timedOut) {
+      failAttach(
+        `远端附着命令在 ${ATTACH_COMMAND_TIMEOUT_MS / 1000} 秒内没有完成。`,
+        `The remote attach command did not finish within ${ATTACH_COMMAND_TIMEOUT_MS / 1000} seconds.`,
+        'reason=command-timeout',
+      )
+    }
+    const detail = (!parsed.ok && parsed.reason === 'json-failure' && parsed.detail) || result.detail || 'no output'
+    if (result.code !== 0) {
+      failAttach(
+        `远端附着命令执行失败（退出码 ${result.code ?? '未知'}）：${detail}`,
+        `The remote attach command failed (exit code ${result.code ?? 'unknown'}): ${detail}`,
+        `reason=command-failed exit=${result.code ?? 'unknown'} detail=${detail}`,
+      )
+    }
+    if (!parsed.ok) {
+      if (parsed.reason === 'json-failure') {
+        failAttach(
+          `远端附着命令报告失败：${parsed.detail ?? 'no detail'}`,
+          `The remote attach command reported a failure: ${parsed.detail ?? 'no detail'}`,
+          `reason=json-failure detail=${parsed.detail ?? ''}`,
+        )
+      }
+      const messages: Record<string, [string, string]> = {
+        'json-url-missing': [
+          '远端附着命令的 JSON 输出里没有 url。',
+          'The remote attach command JSON output has no url.',
+        ],
+        'url-missing': [
+          '远端附着命令的输出里没有找到可用的远端 DSH 地址。',
+          'No usable remote DSH URL was found in the attach command output.',
+        ],
+        'url-invalid': [
+          '远端附着命令输出的地址不是合法的 http(s) URL。',
+          'The URL printed by the attach command is not a valid http(s) URL.',
+        ],
+        'url-non-loopback': [
+          '远端附着命令输出的地址必须指向远端回环地址（127.0.0.1 或 localhost），才能安全地经 SSH 隧道访问。',
+          'The URL printed by the attach command must point at a remote loopback address (127.0.0.1 or localhost) so it can be reached through the SSH tunnel.',
+        ],
+        'url-port': [
+          '远端附着命令输出的地址没有合法端口。',
+          'The URL printed by the attach command does not carry a valid port.',
+        ],
+        'token-missing': [
+          '远端附着命令输出的地址里没有 launch token，无法完成远端界面鉴权。',
+          'The URL printed by the attach command carries no launch token, so the remote UI cannot be authenticated.',
+        ],
+      }
+      const pair = messages[parsed.reason] ?? messages['url-missing']
+      failAttach(pair[0], pair[1], `reason=${parsed.reason}`)
+    }
+    // The token only lives in memory and in DSH's credential store (record family attach-token-<hostId>).
+    runtime.attachToken = parsed.target.token
+    runtime.attachTokenSaved = false
+    if (ctx.secrets && typeof ctx.secrets.setAttachToken === 'function') {
+      try {
+        runtime.attachTokenSaved = await ctx.secrets.setAttachToken(runtime.id, parsed.target.token)
+      } catch {
+        runtime.attachTokenSaved = false
+      }
+    }
+    return {
+      port: parsed.target.port,
+      token: parsed.target.token,
+      source: 'command',
+      urlHost: parsed.target.urlHost,
+      pid: parsed.target.pid,
+    }
+  }
   if (mode === 'url') {
     const configured = runtime.entry.attach?.url
     if (typeof configured !== 'string' || configured.trim() === '') {

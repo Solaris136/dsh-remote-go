@@ -2,6 +2,7 @@
  * re-emit the snapshot after `store`. */
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { ATTACH_COMMAND_MAX_LENGTH } from './constants.js'
 import { errors } from './errors.js'
 import { createHostRuntime, type HostRuntime } from './host-runtime.js'
 import { hostView, type HostView, type HostViewOptions } from './host-view.js'
@@ -66,7 +67,8 @@ export async function initRegistry(ctx: HostState & Store): Promise<void> {
   if (ctx.secrets) {
     await Promise.all(
       [...ctx.state.runtimes.values()].map(async (runtime) => {
-        if (attachModeOf(runtime.entry) === 'url' && typeof ctx.secrets.getAttachToken === 'function') {
+        const mode = attachModeOf(runtime.entry)
+        if ((mode === 'url' || mode === 'command') && typeof ctx.secrets.getAttachToken === 'function') {
           const token = await ctx.secrets.getAttachToken(runtime.id)
           runtime.attachToken = token
           runtime.attachTokenSaved = token !== null
@@ -143,6 +145,30 @@ export async function saveHost(ctx: HostState & Config & Store & Reporter, rawHo
       throw errors.invalidInput('attachLogPath', {
         zh: '请填写远端日志文件的绝对路径，或以 ~/ 开头。',
         en: 'Enter an absolute remote log path, or one starting with ~/.',
+      })
+    }
+    if (message === 'attach command is required') {
+      throw errors.invalidInput('attachCommand', {
+        zh: '命令附着模式需要填写远端附着命令（例如 dsh_web url --json）。',
+        en: 'Command attach mode needs a remote attach command (for example dsh_web url --json).',
+      })
+    }
+    if (message === 'attach command is too long' || message === 'attach command is invalid') {
+      throw errors.invalidInput('attachCommand', {
+        zh: `远端附着命令不能为空、不能含 NUL，且不能超过 ${ATTACH_COMMAND_MAX_LENGTH} 个字符。`,
+        en: `The remote attach command must be non-empty, free of NUL bytes and at most ${ATTACH_COMMAND_MAX_LENGTH} characters.`,
+      })
+    }
+    if (message === 'restart command is too long' || message === 'restart command is invalid') {
+      throw errors.invalidInput('attachRestartCommand', {
+        zh: `远端重启命令不能含 NUL，且不能超过 ${ATTACH_COMMAND_MAX_LENGTH} 个字符。`,
+        en: `The remote restart command must be free of NUL bytes and at most ${ATTACH_COMMAND_MAX_LENGTH} characters.`,
+      })
+    }
+    if (message === 'stop command is too long' || message === 'stop command is invalid') {
+      throw errors.invalidInput('attachStopCommand', {
+        zh: `远端停止命令不能含 NUL，且不能超过 ${ATTACH_COMMAND_MAX_LENGTH} 个字符。`,
+        en: `The remote stop command must be free of NUL bytes and at most ${ATTACH_COMMAND_MAX_LENGTH} characters.`,
       })
     }
     if (message === 'attach config is invalid') {

@@ -423,6 +423,7 @@ function WizardDialog(props: WizardDialogProps) {
       { value: 'launch', label: t('wizard.attachModeLaunch') },
       { value: 'url', label: t('wizard.attachModeUrl') },
       { value: 'log', label: t('wizard.attachModeLog') },
+      { value: 'command', label: t('wizard.attachModeCommand') },
     ],
     onChange: (value: string) => patchDraft({ attachMode: value }),
   })
@@ -473,6 +474,29 @@ function WizardDialog(props: WizardDialogProps) {
           testId: 'wizard-attach-log-path',
         })
       : null,
+    draft.attachMode === 'command'
+      ? row({
+          key: 'attachCommand',
+          label: 'wizard.attachCommand',
+          placeholder: 'wizard.attachCommandPlaceholder',
+          hint: 'wizard.attachCommandHint',
+          testId: 'wizard-attach-command',
+        })
+      : null,
+    row({
+      key: 'attachRestartCommand',
+      label: 'wizard.attachRestartCommand',
+      placeholder: 'wizard.attachRestartCommandPlaceholder',
+      hint: 'wizard.attachRestartCommandHint',
+      testId: 'wizard-attach-restart-command',
+    }),
+    row({
+      key: 'attachStopCommand',
+      label: 'wizard.attachStopCommand',
+      placeholder: 'wizard.attachStopCommandPlaceholder',
+      hint: 'wizard.attachStopCommandHint',
+      testId: 'wizard-attach-stop-command',
+    }),
   )
   const advanced = h(
     'details',

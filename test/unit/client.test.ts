@@ -3011,6 +3011,104 @@ test('host and settings validation return the field, not just a message', () => 
   assert.equal(validateSettingsDraft(settings), null)
 })
 
+test('command attach draft round-trips through initialDraft/buildHostInput and validates command bounds', () => {
+  const { initialDraft, buildHostInput, validateHostDraft } = plugin.__test
+  const host = hostView({
+    attachMode: 'command',
+    attachUrl: null,
+    attachLogPath: null,
+    attachCommand: 'dsh_web url --json',
+    restartCommand: 'dsh_web restart',
+    stopCommand: 'dsh_web stop',
+  })
+  const draft = initialDraft('edit', host, {})
+  assert.equal(draft.attachMode, 'command')
+  assert.equal(draft.attachCommand, 'dsh_web url --json')
+  assert.equal(draft.attachRestartCommand, 'dsh_web restart')
+  assert.equal(draft.attachStopCommand, 'dsh_web stop')
+  assert.deepEqual(JSON.parse(JSON.stringify(buildHostInput(draft, host.id, false).attach)), {
+    mode: 'command',
+    url: null,
+    logPath: null,
+    command: 'dsh_web url --json',
+    restartCommand: 'dsh_web restart',
+    stopCommand: 'dsh_web stop',
+  })
+  const base = {
+    ...initialDraft('add', null, { defaultKeyPath: '~/.ssh/id_rsa' }),
+    name: 'host-a',
+    address: 'host-a',
+  }
+  assert.equal(validateHostDraft(base), null, 'launch mode needs no commands')
+  const commandDraft = { ...base, attachMode: 'command', attachCommand: '   ' }
+  assert.deepEqual(
+    { ...validateHostDraft({ ...commandDraft, attachCommand: '   ' }) },
+    { field: 'attachCommand', code: 'wizard.validationAttachCommand' },
+  )
+  assert.equal(validateHostDraft({ ...commandDraft, attachCommand: ' dsh_web url ' }), null)
+  assert.deepEqual(
+    { ...validateHostDraft({ ...commandDraft, attachCommand: 'dsh_web url', attachRestartCommand: 'x'.repeat(1025) }) },
+    { field: 'attachRestartCommand', code: 'wizard.validationAttachCommandLength' },
+  )
+  assert.deepEqual(
+    { ...validateHostDraft({ ...commandDraft, attachCommand: 'dsh_web url', attachStopCommand: 'x'.repeat(1025) }) },
+    { field: 'attachStopCommand', code: 'wizard.validationAttachCommandLength' },
+  )
+  const built = buildHostInput(
+    {
+      ...base,
+      attachMode: 'command',
+      attachCommand: '  dsh_web url --json  ',
+      attachRestartCommand: ' dsh_web restart ',
+      attachStopCommand: '  ',
+    },
+    undefined,
+    true,
+  )
+  assert.deepEqual(JSON.parse(JSON.stringify(built.attach)), {
+    mode: 'command',
+    url: null,
+    logPath: null,
+    command: 'dsh_web url --json',
+    restartCommand: 'dsh_web restart',
+    stopCommand: null,
+  })
+})
+
+test('command attach cards gate restart/stop on configured commands and the wizard renders zh/en command inputs', () => {
+  const commandHost = (overrides = {}) =>
+    hostView({
+      attachMode: 'command',
+      attachUrl: null,
+      attachLogPath: null,
+      attachCommand: 'dsh_web url --json',
+      restartCommand: 'dsh_web restart',
+      stopCommand: 'dsh_web stop',
+      ...overrides,
+    })
+  const withCommands = listOfHosts(commandHost())
+  matchesAll(withCommands, [/data-testid="host-restart"/, /data-testid="host-stop-remote"/, /dsh_web url --json/])
+  const withoutCommands = listOfHosts(commandHost({ restartCommand: null, stopCommand: null }))
+  assert.doesNotMatch(withoutCommands, /data-testid="host-restart"/)
+  assert.doesNotMatch(withoutCommands, /data-testid="host-stop-remote"/)
+  const host = commandHost({ id: 'h_cmd' })
+  const props = { mode: 'edit', initialHost: host, state: stateWith({ hosts: [host] }), onClose: noop }
+  matchesAll(renderOf(C.WizardDialog, { t, ...props }), [
+    /data-testid="wizard-attach-command"/,
+    /data-testid="wizard-attach-restart-command"/,
+    /data-testid="wizard-attach-stop-command"/,
+    /远端附着命令/,
+    /dsh_web url --json/,
+    /dsh_web restart/,
+    /dsh_web stop/,
+  ])
+  matchesAll(renderOf(C.WizardDialog, { t: enT, ...props }), [
+    /Remote attach command/,
+    /Remote restart command/,
+    /Remote stop command/,
+  ])
+})
+
 test('a 401 and a 403 from DSH admission are their own non-retryable views', async () => {
   for (const [status, code] of [
     [401, 'session-expired'],

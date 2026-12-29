@@ -503,8 +503,49 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // The contract version moves with the contract (docs/api.md): v2.17 adds session-title backfill.
-  assert.equal(result.json.apiVersion, '2.17')
+  // The contract version moves with the contract (docs/api.md): v2.18 adds command attach and remote management commands.
+  assert.equal(result.json.apiVersion, '2.18')
+})
+
+apiTest('command attach settings are validated by the API and exposed without leaking tokens', async (api, service) => {
+  const created = await post(api.base, '/hosts', {
+    host: {
+      name: 'VM',
+      address: 'test-host',
+      attach: {
+        mode: 'command',
+        command: '  dsh_web url --json  ',
+        restartCommand: ' dsh_web restart ',
+        stopCommand: ' dsh_web stop ',
+      },
+    },
+  })
+  assert.equal(created.status, 200)
+  assert.equal(created.json.host.attachMode, 'command')
+  assert.equal(created.json.host.attachCommand, 'dsh_web url --json')
+  assert.equal(created.json.host.restartCommand, 'dsh_web restart')
+  assert.equal(created.json.host.stopCommand, 'dsh_web stop')
+  assert.equal(created.json.host.attachUrl, null)
+  const state = await call(api.base, '/state')
+  assert.equal(state.json.state.hosts[0].attachCommand, 'dsh_web url --json')
+  assert.equal(state.json.state.hosts[0].restartCommand, 'dsh_web restart')
+  assert.equal(state.json.state.hosts[0].stopCommand, 'dsh_web stop')
+  assert.ok(!state.text.includes('token='))
+  const missing = await post(api.base, '/hosts', {
+    host: { name: 'Bad', address: 'test-host', attach: { mode: 'command' } },
+  })
+  assertRefusal(missing, 400, 'invalid-input')
+  assert.match(missing.json.error.detail.zh, /附着命令/)
+  const tooLong = await post(api.base, '/hosts', {
+    host: { name: 'Bad', address: 'test-host', attach: { mode: 'command', command: 'x'.repeat(1025) } },
+  })
+  assertRefusal(tooLong, 400, 'invalid-input')
+  assert.match(tooLong.json.error.detail.en, /at most 1024 characters/)
+  const badRestart = await post(api.base, '/hosts', {
+    host: { name: 'Bad', address: 'test-host', attach: { restartCommand: 'a\u0000b' } },
+  })
+  assertRefusal(badRestart, 400, 'invalid-input')
+  assert.equal(service.snapshot().hosts.length, 1)
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
 

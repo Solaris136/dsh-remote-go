@@ -1,4 +1,4 @@
-# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.17）
+# dsh-remote-go · 本地 Host ↔ Client HTTP API 契约（v2.18）
 
 > Host 插件（`src/`）与 Client 插件（`client.js`）之间的唯一协议，两侧都不得依赖对方的内部实现。
 > 基地址 `/dsh-remote-go/api`（挂在本机 DSH Web 服务同源路由下）；JSON 为 `application/json; charset=utf-8`（SSE 除外）。
@@ -136,6 +136,10 @@
 > **v2.16 变更（Windows 侧系统通知）**：新增 `POST /notifications`。`{ "probe": true }` 只探测本机 Host 是否能显示 Windows 系统 Toast，返回 `granted` 且不弹通知；普通请求接收 `{ title, body, tag }`，经清理与限长后由 Host 用系统 Toast 展示，并对 1.5 秒内相同文案（同 tag/title/body）去重。非 Windows Host 或投递失败时返回 `delivered: false` 与 `reason: "unsupported" | "failed"`，不会报错或阻塞远端页面。只增接口，其余字段与端点不变。
 >
 > **v2.17 变更（缺失会话标题回填）**：新增 `POST /hosts/:id/session-titles`。当远端 `session/list` 缺少投影、界面把部分会话显示为「未命名」时，Host 只读检查这些会话在远端 `session_projcache` 中的缓存标题并返回映射；不写远端文件、不暴露缓存正文。其余字段与端点不变。
+>
+> **v2.18 变更（自定义 attach 命令与管理命令）**：`attach.mode` 增加 `"command"`，`attach` 增加 `command`、`restartCommand`、`stopCommand`（均可省略或为 null；去掉首尾空白后非空、不含 NUL、长度上限 1024）。`HostView` 新增派生字段 `attachCommand`（仅 command 模式非 null）、`restartCommand`、`stopCommand`。
+> command 模式下 Host 经现有 SSH exec 执行 `command`（无 TTY、超时与输出上限），stdout 优先解析单行 JSON `{ ok, url }`（`ok:false` 或 rc!=0 报 `attach-failed`），否则取末个合法回环 http(s) URL；URL 必须指向远端回环地址、端口合法且带 launch token。mode command 连接时不启动/不停止远端实例，不调用受管 start/stop；每次连接、断线重连及配置了 `restartCommand` 的重启成功后都会重新执行 `command` 获取最新 URL 并刷新 token。token 只写 DSH 凭据存储（`attach-token-<hostId>`）或内存，`HostView`/API/状态/日志/attrs 中的命令输出与错误诊断均已脱敏，不落盘。
+> 配置了 `restartCommand` / `stopCommand` 时，`POST /hosts/:id/restart`、`POST /hosts/:id/stop-remote` 经 SSH exec 执行对应命令（要求 rc=0，超时/非零/无输出报清晰失败）；restart 成功后重新解析 attach 目标（command 模式重跑 `attach.command`，url/log 模式重新读取，launch 模式重新解析远端注册表/日志），重建隧道并返回新的访问地址，不另起第二个实例；stop 成功后断开本地隧道、清除内存与凭据存储中的 attach token 并提示已停止。`restartCommand` / `stopCommand` 为空时保持原有受管 launch/url/log 行为，未配置管理命令的附着主机仍拒绝 restart/stop（409）。
 
 ## 0. 通用类型
 
@@ -246,10 +250,13 @@ interface HostView {
   localPort?: number                   // 稳定 Windows 回环 UI 隧道端口；0 = 首次连接自动选择并记住（v2.16）
   portMappings?: { remotePort: number; localPort: number }[]  // 额外远端端口映射；localPort 0 = 自动（v2.15）
   portMaps?: { remotePort: number; requestedLocalPort: number; localPort: number; url: string; status: 'active' }[]  // 当前连接的 Windows 回环监听（v2.15）
-  attachMode?: 'launch' | 'url' | 'log'  // 远端 DSH 来源（v2.15）
+  attachMode?: 'launch' | 'url' | 'log' | 'command'  // 远端 DSH 来源（v2.15；v2.18 增加 command）
   attachUrl?: string | null            // url 附着地址（token 已剥离）；其余模式 null
   attachLogPath?: string | null        // log 附着远端日志路径；其余模式 null
-  attachTokenSaved?: boolean           // url 附着的 token 是否在 DSH 凭据存储中
+  attachCommand?: string | null        // command 附着的远端 shell 命令；其余模式 null（v2.18）
+  restartCommand?: string | null       // 可选远端重启命令；未配置为 null（v2.18）
+  stopCommand?: string | null          // 可选远端停止命令；未配置为 null（v2.18）
+  attachTokenSaved?: boolean           // url/command 附着的 token 是否在 DSH 凭据存储中
   status: HostStatus
   phase: ConnectPhase | null
   progress: Progress | null
@@ -593,7 +600,7 @@ client                          Host
 `SettingsView.defaultKeyPath` 补齐；密码不经此接口传输（用 `POST /hosts/:id/password` 或 `connect` 的请求体）。
 把已保存密码的主机改成密钥认证时，Host 会删除该主机的密码记录；`DELETE /hosts/:id` 同理。
 `keepAlive` / `idleMinutes` / `autoReconnect` / `hostKeyPolicy` 也随主机条目一起保存（不再有单独的 keepalive 端点）。
-v2.15 还随主机保存 `remotePort`、`portMappings` 与 `attach`（`{ mode, url, logPath }`）；v2.16 增加 `localPort`（省略时保留原值）。`attach.url` 中的 `token` 查询参数只提取并存入
+v2.15 还随主机保存 `remotePort`、`portMappings` 与 `attach`（`{ mode, url, logPath }`）；v2.16 增加 `localPort`（省略时保留原值）；v2.18 的 `attach` 增加 `mode: "command"` 与 `command` / `restartCommand` / `stopCommand`（省略字段保留原值，null 或空串清空）。`attach.url` 中的 `token` 查询参数只提取并存入
 DSH 凭据存储，不会写回主机配置；`attach` 省略时保留原值，`portMappings` 省略时保留原值，`remotePort` 省略时保留原值。
 ```json
 { "host": { "id": "h_xxx", "name": "构建服务器", "address": "my-server", "port": 22, "username": "ubuntu",

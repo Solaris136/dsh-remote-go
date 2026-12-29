@@ -31,7 +31,7 @@ export type WarningSource = 'alongside' | 'restart-stop'
 export type EpisodeSource = 'heartbeat' | 'proxy' | 'tunnel'
 export interface RestartRecord {
   at: string
-  kind: 'local-restart' | 'remote-reattach'
+  kind: 'local-restart' | 'remote-reattach' | 'command-restart'
   fromPort: number | null
   toPort: number
   pid: number | null

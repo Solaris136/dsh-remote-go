@@ -51,7 +51,13 @@ export interface HostView {
   attachUrl: string | null
   /** Saved remote log path for log attach mode; null outside log mode. */
   attachLogPath: string | null
-  /** Whether an attach URL token is held in the credential store for this host. */
+  /** Saved remote shell command for command attach mode; null outside command mode. */
+  attachCommand: string | null
+  /** Optional remote restart command configured for this host (null when the managed launch flow is used). */
+  restartCommand: string | null
+  /** Optional remote stop command configured for this host (null when the managed launch flow is used). */
+  stopCommand: string | null
+  /** Whether an attach token (URL or command mode) is held in the credential store for this host. */
   attachTokenSaved: boolean
   status: string
   phase: string | null
@@ -112,9 +118,15 @@ export function hostView(runtime: HostRuntime, ctx: HostViewContext, options: Ho
       url: `http://127.0.0.1:${binding.localPort}/`,
       status: 'active' as const,
     })),
-    attachMode: entry.attach?.mode === 'url' || entry.attach?.mode === 'log' ? entry.attach.mode : ('launch' as const),
+    attachMode:
+      entry.attach?.mode === 'url' || entry.attach?.mode === 'log' || entry.attach?.mode === 'command'
+        ? entry.attach.mode
+        : ('launch' as const),
     attachUrl: entry.attach?.mode === 'url' ? (entry.attach.url ?? null) : null,
     attachLogPath: entry.attach?.mode === 'log' ? (entry.attach.logPath ?? null) : null,
+    attachCommand: entry.attach?.mode === 'command' ? (entry.attach.command ?? null) : null,
+    restartCommand: entry.attach?.restartCommand ?? null,
+    stopCommand: entry.attach?.stopCommand ?? null,
     attachTokenSaved: runtime.attachTokenSaved === true,
     status: runtime.status,
     phase: runtime.phase,

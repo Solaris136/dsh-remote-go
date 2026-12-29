@@ -128,9 +128,12 @@ interface HostView {
   localPort?: number
   portMappings?: PortMappingView[]
   portMaps?: PortMapView[]
-  attachMode?: 'launch' | 'url' | 'log'
+  attachMode?: 'launch' | 'url' | 'log' | 'command'
   attachUrl?: string | null
   attachLogPath?: string | null
+  attachCommand?: string | null
+  restartCommand?: string | null
+  stopCommand?: string | null
   attachTokenSaved?: boolean
   status: HostStatus
   phase: ConnectPhase | null
@@ -227,7 +230,7 @@ interface DiagnoseCheck {
 }
 interface DiagnoseRestart {
   at: string
-  kind: 'local-restart' | 'remote-reattach'
+  kind: 'local-restart' | 'remote-reattach' | 'command-restart'
   fromPort: number | null
   toPort: number | null
   pid: number | null

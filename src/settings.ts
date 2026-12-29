@@ -1,5 +1,6 @@
 /** Plugin settings: defaults, validation and sanitization; unknown or invalid fields fall back to defaults instead of failing activation. */
 import {
+  ATTACH_COMMAND_MAX_LENGTH,
   DEFAULT_IDLE_MINUTES,
   DEFAULT_KEY_PATH,
   DEFAULT_REMOTE_PROFILE,
@@ -20,8 +21,9 @@ export type HostKeyPolicy = 'first-use' | 'strict'
 export type StalePolicy = 'ask' | 'adopt' | 'stop' | 'alongside'
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug'
 export type Language = 'auto' | 'zh' | 'en'
-/** How the remote web is obtained: launch a plugin-managed instance (default), or attach to an existing one by URL/log. */
-export type AttachMode = 'launch' | 'url' | 'log'
+/** How the remote web is obtained: launch a plugin-managed instance (default), or attach to an existing one by
+ *  URL, by a remote log file, or by a user-configured shell command that prints its launch URL/JSON. */
+export type AttachMode = 'launch' | 'url' | 'log' | 'command'
 /** One remote-port -> Windows loopback listener mapping; localPort 0 asks the OS for a free port. */
 export interface PortMapping {
   remotePort: number
@@ -32,6 +34,11 @@ export interface AttachSettings {
   mode: AttachMode
   url: string | null
   logPath: string | null
+  /** Remote shell command whose stdout carries the current launch URL (or JSON `{ ok, url }`); command mode only. */
+  command: string | null
+  /** Optional remote shell commands used by the Restart / Stop actions instead of the managed launch flow. */
+  restartCommand: string | null
+  stopCommand: string | null
 }
 
 export interface AutoReconnectSettings {
@@ -154,13 +161,13 @@ function optionalText(value: unknown, fallback: string | null): string | null {
 }
 
 export function defaultAttachSettings(): AttachSettings {
-  return { mode: 'launch', url: null, logPath: null }
+  return { mode: 'launch', url: null, logPath: null, command: null, restartCommand: null, stopCommand: null }
 }
 
 /** The attach mode of a stored host entry (older entries without the field behave as the default launch). */
 export function attachModeOf(entry: { attach?: AttachSettings | null } | null | undefined): AttachMode {
   const mode = entry?.attach?.mode
-  return mode === 'url' || mode === 'log' ? mode : 'launch'
+  return mode === 'url' || mode === 'log' || mode === 'command' ? mode : 'launch'
 }
 
 /** Read a `?token=` value out of a raw attach URL before the sanitizer strips it from the persisted host. */
@@ -176,12 +183,15 @@ export function attachTokenFromUrl(value: unknown): string | null {
 
 /** Parse/normalize the attach block. The token query is stripped here so it can never be persisted in hosts.json. */
 function readAttachSettings(raw: unknown, existing: HostEntry | null): AttachSettings {
-  const base = existing?.attach ?? defaultAttachSettings()
+  const base = { ...defaultAttachSettings(), ...(existing?.attach ?? {}) }
   if (raw === undefined) return { ...base }
   if (!isPlainObject(raw)) throw new Error('attach config is invalid')
-  const mode = oneOf(raw.mode, ['launch', 'url', 'log'], base.mode)
+  const mode = oneOf(raw.mode, ['launch', 'url', 'log', 'command'], base.mode)
   let url = optionalText(raw.url, base.url)
   const logPath = optionalText(raw.logPath, base.logPath)
+  const command = readCommand(raw.command, base.command, 'attach command')
+  const restartCommand = readCommand(raw.restartCommand, base.restartCommand, 'restart command')
+  const stopCommand = readCommand(raw.stopCommand, base.stopCommand, 'stop command')
   if (url !== null) {
     let parsed: URL
     try {
@@ -198,10 +208,23 @@ function readAttachSettings(raw: unknown, existing: HostEntry | null): AttachSet
   }
   if (mode === 'url' && (url === null || url === '')) throw new Error('attach url is required')
   if (mode === 'log' && (logPath === null || logPath === '')) throw new Error('attach log path is required')
+  if (mode === 'command' && (command === null || command === '')) throw new Error('attach command is required')
   if (mode === 'log' && logPath !== null && !logPath.startsWith('/') && !logPath.startsWith('~/')) {
     throw new Error('attach log path must be absolute or start with ~/')
   }
-  return { mode, url, logPath }
+  return { mode, url, logPath, command, restartCommand, stopCommand }
+}
+
+/** Read one optional shell command: trimmed, non-empty, bounded and free of NUL bytes. `undefined` keeps the stored value. */
+function readCommand(value: unknown, fallback: string | null, label: string): string | null {
+  if (value === undefined) return fallback
+  if (value === null) return null
+  if (typeof value !== 'string') throw new Error(`${label} is invalid`)
+  const text = value.trim()
+  if (text === '') return null
+  if (text.length > ATTACH_COMMAND_MAX_LENGTH) throw new Error(`${label} is too long`)
+  if (text.includes('\u0000')) throw new Error(`${label} is invalid`)
+  return text
 }
 
 function readPortMappings(raw: unknown, existing: HostEntry | null): PortMapping[] {

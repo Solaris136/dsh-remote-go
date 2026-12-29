@@ -9,6 +9,7 @@ import { closePortMappings } from './port-map.js'
 import { cancelConflict, cancelHostKeyPrompt } from './prompts.js'
 import { dispatch, scopeFactsFor, type DispatchHost } from './runtime/dispatch.js'
 import type { TeardownEffectOptions } from './runtime/events.js'
+import { attachModeOf } from './settings.js'
 import { isPid, messageOf, randomDelay } from './util.js'
 import type { Config, Reporter, TeardownCtx, WatchdogCtx } from './context.js'
 export interface LifecycleVerdict {
@@ -164,8 +165,7 @@ export async function stopRemoteForIdle(
 ): Promise<LifecycleVerdict> {
   // The timer is a policy for an idle host, never authority over a live link: a manual reconnect
   // must not be torn down by the timer armed before it.
-  const entryMode = runtime.entry.attach?.mode ?? 'launch'
-  if (entryMode === 'url' || entryMode === 'log') {
+  if (attachModeOf(runtime.entry) !== 'launch') {
     ctx.progress.log(runtime, 'debug', 'idle stop skipped: this host attaches to an existing remote DSH')
     return { ok: false, reason: 'attached' }
   }
@@ -314,7 +314,7 @@ export async function teardownRuntime(
 
   if (isPid(boundPid)) runtime.remotePid = boundPid
   let remoteStopped = false
-  const remoteAttachMode = runtime.entry.attach?.mode ?? 'launch'
+  const remoteAttachMode = attachModeOf(runtime.entry)
   if (options.stopRemote && runtime.ssh?.connected && remoteAttachMode === 'launch') {
     try {
       const result = await ctx.deps.stopWeb(runtime.ssh, layoutForRuntime(runtime), {
@@ -366,7 +366,7 @@ export async function releaseRuntimeForShutdown(
 ): Promise<void> {
   await settleTunnelRepair(ctx, runtime)
   try {
-    const attachMode = runtime.entry.attach?.mode ?? 'launch'
+    const attachMode = attachModeOf(runtime.entry)
     if (stopRemote && attachMode === 'launch') {
       await stopRemoteForIdle(ctx, runtime, { shutdown: true })
       return

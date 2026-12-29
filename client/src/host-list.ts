@@ -66,11 +66,15 @@ function HostCard(props: HostCardProps) {
   const linkBusy = busy || restarting || stopping
   // `remote-unreachable` keeps the SSH session, so restart joins reconnect: both one-shot actions stay available.
   const recoverable = host.status === 'error' && host.error !== null && host.error.code === 'remote-unreachable'
-  const attachMode = host.attachMode === 'url' || host.attachMode === 'log' ? host.attachMode : 'launch'
+  const attachMode =
+    host.attachMode === 'url' || host.attachMode === 'log' || host.attachMode === 'command' ? host.attachMode : 'launch'
   const attached = attachMode !== 'launch'
-  const restartAvailable = !attached && (host.status === 'connected' || restarting || recoverable)
-  const stopAvailable = !attached && (host.status === 'connected' || restarting || stopping || recoverable)
-  const orphansAvailable = stopAvailable
+  // An attach host may explicitly opt into the remote management commands; without them restart/stop stay disabled.
+  const canRestart = !attached || (typeof host.restartCommand === 'string' && host.restartCommand.trim() !== '')
+  const canStop = !attached || (typeof host.stopCommand === 'string' && host.stopCommand.trim() !== '')
+  const restartAvailable = canRestart && (host.status === 'connected' || restarting || recoverable)
+  const stopAvailable = canStop && (host.status === 'connected' || restarting || stopping || recoverable)
+  const orphansAvailable = !attached && (host.status === 'connected' || restarting || stopping || recoverable)
   const parity = host.versionParity || null
   const parityText = parity
     ? resolveText(parity.message, locale) ||
@@ -141,8 +145,20 @@ function HostCard(props: HostCardProps) {
         'drg-card-attach',
         t('attachModeBadge'),
         ': ',
-        t(attachMode === 'url' ? 'wizard.attachModeUrl' : 'wizard.attachModeLog'),
-        host.attachUrl ? ' · ' + String(host.attachUrl) : host.attachLogPath ? ' · ' + String(host.attachLogPath) : '',
+        t(
+          attachMode === 'url'
+            ? 'wizard.attachModeUrl'
+            : attachMode === 'log'
+              ? 'wizard.attachModeLog'
+              : 'wizard.attachModeCommand',
+        ),
+        host.attachUrl
+          ? ' · ' + String(host.attachUrl)
+          : host.attachLogPath
+            ? ' · ' + String(host.attachLogPath)
+            : host.attachCommand
+              ? ' · ' + String(host.attachCommand)
+              : '',
       )
     : null
   const portMapsEl =

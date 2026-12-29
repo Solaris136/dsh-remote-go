@@ -21,6 +21,8 @@ const HOST_LIMITS: Record<string, HostRange> = {
 }
 /** A profile name DSH can boot: one safe path segment, and never `desktop`. */
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+/** The same command bound the Host enforces (`ATTACH_COMMAND_MAX_LENGTH` in `src/constants.ts`). */
+const ATTACH_COMMAND_MAX_LENGTH = 1024
 function isValidProfileName(value: unknown): boolean {
   const text = typeof value === 'string' ? value.trim() : ''
   return text !== '' && PROFILE_PATTERN.test(text) && text.toLowerCase() !== 'desktop'
@@ -65,7 +67,14 @@ interface HostInputBody {
   remotePort: number
   localPort: number
   portMappings: PortMappingView[]
-  attach: { mode: string; url: string | null; logPath: string | null }
+  attach: {
+    mode: string
+    url: string | null
+    logPath: string | null
+    command: string | null
+    restartCommand: string | null
+    stopCommand: string | null
+  }
   id?: string
   auth?: { type: string; keyPath?: string }
 }
@@ -119,9 +128,15 @@ function buildHostInput(draft: HostDraftForm, hostId: string | undefined, includ
     localPort: toInt(draft.localPort, 0),
     portMappings: parsePortMappingsText(draft.portMappings) || [],
     attach: {
-      mode: draft.attachMode === 'url' || draft.attachMode === 'log' ? draft.attachMode : 'launch',
+      mode:
+        draft.attachMode === 'url' || draft.attachMode === 'log' || draft.attachMode === 'command'
+          ? draft.attachMode
+          : 'launch',
       url: String(draft.attachUrl || '').trim() || null,
       logPath: String(draft.attachLogPath || '').trim() || null,
+      command: String(draft.attachCommand || '').trim() || null,
+      restartCommand: String(draft.attachRestartCommand || '').trim() || null,
+      stopCommand: String(draft.attachStopCommand || '').trim() || null,
     },
   }
   // An explicit empty string clears the jump host; an omitted field keeps the existing value.
@@ -155,12 +170,27 @@ function validateHostDraft(draft: HostDraftForm, options: HostDraftValidationOpt
   if (parsePortMappingsText(draft.portMappings) === null) {
     return fieldError('portMappings', 'wizard.validationPortMappings')
   }
-  const attachMode = draft.attachMode === 'url' || draft.attachMode === 'log' ? draft.attachMode : 'launch'
+  const attachMode =
+    draft.attachMode === 'url' || draft.attachMode === 'log' || draft.attachMode === 'command'
+      ? draft.attachMode
+      : 'launch'
   if (attachMode === 'url' && String(draft.attachUrl || '').trim() === '') {
     return fieldError('attachUrl', 'wizard.validationAttachUrl')
   }
   if (attachMode === 'log' && String(draft.attachLogPath || '').trim() === '') {
     return fieldError('attachLogPath', 'wizard.validationAttachLogPath')
+  }
+  if (attachMode === 'command' && String(draft.attachCommand || '').trim() === '') {
+    return fieldError('attachCommand', 'wizard.validationAttachCommand')
+  }
+  if (String(draft.attachCommand || '').trim().length > ATTACH_COMMAND_MAX_LENGTH) {
+    return fieldError('attachCommand', 'wizard.validationAttachCommandLength')
+  }
+  if (String(draft.attachRestartCommand || '').trim().length > ATTACH_COMMAND_MAX_LENGTH) {
+    return fieldError('attachRestartCommand', 'wizard.validationAttachCommandLength')
+  }
+  if (String(draft.attachStopCommand || '').trim().length > ATTACH_COMMAND_MAX_LENGTH) {
+    return fieldError('attachStopCommand', 'wizard.validationAttachCommandLength')
   }
   if (draft.keepAlive === 'idle' && !inRange(draft.idleMinutes, HOST_LIMITS.idleMinutes)) {
     return fieldError('idleMinutes', 'wizard.validationIdleMinutes')
@@ -219,8 +249,14 @@ function initialDraft(mode: string, host: HostLike | null, settings: SettingsVie
     remotePort: typeof source.remotePort === 'number' ? source.remotePort : 0,
     localPort: typeof source.localPort === 'number' ? source.localPort : 0,
     portMappings: formatPortMappings(source.portMappings),
-    attachMode: source.attachMode === 'url' || source.attachMode === 'log' ? source.attachMode : 'launch',
+    attachMode:
+      source.attachMode === 'url' || source.attachMode === 'log' || source.attachMode === 'command'
+        ? source.attachMode
+        : 'launch',
     attachUrl: typeof source.attachUrl === 'string' ? source.attachUrl : '',
     attachLogPath: typeof source.attachLogPath === 'string' ? source.attachLogPath : '',
+    attachCommand: typeof source.attachCommand === 'string' ? source.attachCommand : '',
+    attachRestartCommand: typeof source.restartCommand === 'string' ? source.restartCommand : '',
+    attachStopCommand: typeof source.stopCommand === 'string' ? source.stopCommand : '',
   }
 }

@@ -241,7 +241,7 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
       await verifyAttachReachable(ctx, runtime, attached.port)
       assertStillWanted(ctx, runtime)
       webInfo = {
-        pid: 0,
+        pid: attached.pid ?? 0,
         port: attached.port,
         token: attached.token,
         url: '',
@@ -259,7 +259,7 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
         uiReady: false,
         localPort: null,
         port: webInfo.port,
-        pid: null,
+        pid: attached.pid ?? null,
         dshHome: layout.dshHome,
         profile,
         bootstrapLevel: null,

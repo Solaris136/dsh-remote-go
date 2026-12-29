@@ -36,6 +36,82 @@ test('attach settings sanitize tokens away from host configs and validate mappin
   assert.equal(sanitizeHostEntry({ address: 'example.com' }).attach.mode, 'launch')
 })
 
+test('command attach settings trim and validate command/restartCommand/stopCommand and survive edits', () => {
+  const host = sanitizeHostEntry({
+    address: 'example.com',
+    attach: {
+      mode: 'command',
+      command: '  dsh_web url --json  ',
+      restartCommand: ' dsh_web restart ',
+      stopCommand: ' dsh_web stop ',
+    },
+  })
+  assert.deepEqual(host.attach, {
+    mode: 'command',
+    url: null,
+    logPath: null,
+    command: 'dsh_web url --json',
+    restartCommand: 'dsh_web restart',
+    stopCommand: 'dsh_web stop',
+  })
+  assert.equal(attachModeOf(host), 'command')
+  assert.deepEqual(sanitizeHostEntry({ address: 'example.com' }).attach, {
+    mode: 'launch',
+    url: null,
+    logPath: null,
+    command: null,
+    restartCommand: null,
+    stopCommand: null,
+  })
+  // Editing another field keeps the stored commands; an explicit empty string clears optional ones.
+  const kept = sanitizeHostEntry({ address: 'example.com', name: 'renamed' }, { existing: { ...host, id: 'h_1' } })
+  assert.equal(kept.attach.command, 'dsh_web url --json')
+  assert.equal(kept.attach.restartCommand, 'dsh_web restart')
+  assert.equal(kept.attach.stopCommand, 'dsh_web stop')
+  const cleared = sanitizeHostEntry(
+    {
+      address: 'example.com',
+      attach: { mode: 'url', url: 'http://127.0.0.1:3080/?x=1', restartCommand: '', stopCommand: '  ' },
+    },
+    { existing: { ...host, id: 'h_1' } },
+  )
+  assert.equal(cleared.attach.restartCommand, null)
+  assert.equal(cleared.attach.stopCommand, null)
+  assert.equal(cleared.attach.command, 'dsh_web url --json')
+  assert.throws(
+    () => sanitizeHostEntry({ address: 'example.com', attach: { mode: 'command' } }),
+    /attach command is required/,
+  )
+  assert.throws(
+    () => sanitizeHostEntry({ address: 'example.com', attach: { mode: 'command', command: '   ' } }),
+    /attach command is required/,
+  )
+  assert.throws(
+    () => sanitizeHostEntry({ address: 'example.com', attach: { mode: 'command', command: 'x'.repeat(1025) } }),
+    /attach command is too long/,
+  )
+  assert.throws(
+    () => sanitizeHostEntry({ address: 'example.com', attach: { mode: 'command', command: 'dsh\u0000web' } }),
+    /attach command is invalid/,
+  )
+  assert.throws(
+    () =>
+      sanitizeHostEntry({
+        address: 'example.com',
+        attach: { mode: 'url', url: 'http://127.0.0.1:3080/', restartCommand: 'x'.repeat(1025) },
+      }),
+    /restart command is too long/,
+  )
+  assert.throws(
+    () =>
+      sanitizeHostEntry({
+        address: 'example.com',
+        attach: { mode: 'url', url: 'http://127.0.0.1:3080/', stopCommand: 'a\u0000b' },
+      }),
+    /stop command is invalid/,
+  )
+})
+
 test('launch command passes the configured remote port and defaults to 0', () => {
   const plan = {
     profile: 'web',
