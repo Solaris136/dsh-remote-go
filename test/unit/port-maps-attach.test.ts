@@ -150,13 +150,13 @@ test('log attach reads the latest dsh web line from the remote log without launc
   })
   try {
     const host = await createHost(t.service, {
-      attach: { mode: 'log', logPath: '~/.dsh/run/dsh-web.log' },
+      attach: { mode: 'log', logPath: '~/.dsh/remote-go/logs/web.log' },
       portMappings: [{ remotePort: 41234, localPort: 0 }],
     })
     await t.service.connect(host.id, {})
     await waitFor(() => t.service.snapshot().hosts[0].status === 'connected', { label: 'attached log connected' })
     assert.match(commandSeen, /dsh web:/)
-    assert.match(commandSeen, /\/home\/ubuntu\/\.dsh\/run\/dsh-web\.log/)
+    assert.match(commandSeen, /\/home\/ubuntu\/\.dsh\/remote-go\/logs\/web\.log/)
     assert.equal(started.length, 0)
     const view = t.service.snapshot().hosts[0]
     assert.equal(view.remote.port, 41234)

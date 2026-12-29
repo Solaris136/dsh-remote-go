@@ -359,7 +359,7 @@ const STRINGS = {
     'DSH Web URL on the remote loopback address; the token is stored in the DSH credential store only, never in host config or logs.',
   ],
   'wizard.attachLogPath': ['远端日志路径', 'Remote log path'],
-  'wizard.attachLogPathPlaceholder': ['~/.dsh/run/dsh-web.log', '~/.dsh/run/dsh-web.log'],
+  'wizard.attachLogPathPlaceholder': ['~/.dsh/remote-go/logs/web.log', '~/.dsh/remote-go/logs/web.log'],
   'wizard.attachLogPathHint': [
     '从日志末尾读取最新的 dsh web: http://127.0.0.1:<port>/?token=... 一行；不会启动新实例。',
     'Reads the latest dsh web: http://127.0.0.1:<port>/?token=... line from the log tail; no new instance is launched.',
