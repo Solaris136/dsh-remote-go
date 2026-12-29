@@ -56,6 +56,7 @@ dsh plugin --profile web add dsh-remote-go
 | 本机 | DSH `>=0.4.0-rc.1 <0.5.0`（0.4.0-rc.1 起、0.5.0 前）、Node ≥ 24 |
 
 - 首次连接把 Node 解压到 `~/.dsh/remote-go/node`，并把 `@deepseek-ai/dsh@<本机版本>` 装进远端 npx 缓存，之后走缓存；本机版本必须已发布到 npm。
+- 托管 Node 默认 `auto`：按本机 DSH 的 `engines.node` 解析 semver 范围（支持 `||`、`>= > <= < ^ ~ =`、空格 AND、`*`、`latest`），优先复用已安装且满足范围的最高版本；否则优先安装最新预置版本（当前 26.15.1，仅当范围允许），安装或解析失败时回退到已安装且满足范围的版本（例如 24.22.3）。设置 `bootstrap.nodeVersion`（或插件配置中的同名路径）可显式锁定版本，如 `24.22.3`；`auto` / `latest` 或非法值按自动选择，旧配置缺少该字段时默认 `auto`。
 - 远端 `~/.dsh` 就是该用户自己的 DSH 主目录，插件不复制、不隔离；插件自己的文件固定在 `~/.dsh/remote-go/`（日志、run registry、托管 Node、下载暂存）。`profile` 默认 `web`，可在设置里改。
 
 ## 安全

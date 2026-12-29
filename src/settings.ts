@@ -10,6 +10,7 @@ import {
 } from './constants.js'
 import { clamp, deepMerge, isPlainObject, parseSshDestination } from './util.js'
 import type { SshDestination } from './util.js'
+import { normalizeNodeVersionSetting } from './version.js'
 
 export type AuthType = 'key' | 'password'
 export type KeepAlive = 'keep' | 'stop' | 'idle'
@@ -46,6 +47,8 @@ export interface RemoteHeartbeatSettings {
 
 export interface BootstrapSettings {
   profile: string
+  /** Managed Node selector: 'auto' (default), 'latest', or a semantic version such as '26.15.1'. */
+  nodeVersion: string
 }
 
 // A `type`, not an `interface`: `sanitizeSettings` reads the merged result through a
@@ -113,7 +116,7 @@ export function defaultSettings(): Settings {
     saveTokens: false,
     language: 'auto',
     logLevel: 'info',
-    bootstrap: { profile: DEFAULT_REMOTE_PROFILE },
+    bootstrap: { profile: DEFAULT_REMOTE_PROFILE, nodeVersion: 'auto' },
   }
 }
 
@@ -233,6 +236,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const remoteHeartbeat = isPlainObject(input.remoteHeartbeat) ? input.remoteHeartbeat : defaults.remoteHeartbeat
   const bootstrap = isPlainObject(input.bootstrap) ? input.bootstrap : defaults.bootstrap
   const profile = normalizeProfileName(bootstrap.profile) ?? defaults.bootstrap.profile
+  const nodeVersion = normalizeNodeVersionSetting(bootstrap.nodeVersion)
   return {
     defaultPort: numberIn(input.defaultPort, 1, 65535, defaults.defaultPort),
     // The retired "agent" choice migrates to key-file auth instead of silently resetting, because
@@ -259,7 +263,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     saveTokens: boolean(input.saveTokens, defaults.saveTokens),
     language: oneOf(input.language, ['auto', 'zh', 'en'], defaults.language),
     logLevel: oneOf(input.logLevel, ['error', 'warn', 'info', 'debug'], defaults.logLevel),
-    bootstrap: { profile },
+    bootstrap: { profile, nodeVersion },
   }
 }
 

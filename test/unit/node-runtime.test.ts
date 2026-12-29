@@ -8,10 +8,15 @@ import {
 } from '../../dist/src/node/download.js'
 import {
   MANAGED_NODE_VERSION_FALLBACK,
+  MANAGED_NODE_VERSION_PREFERRED,
+  managedNodeVersionFromEngine,
+  managedNodeVersionSatisfies,
+  selectManagedNodeVersion,
+} from '../../dist/src/node-selection.js'
+import {
   applyManagedNodeFacts,
   buildNodeScanScript,
   ensureRemoteNode,
-  managedNodeVersionFromEngine,
   nodeDistArch,
   parseNodeScanOutput,
 } from '../../dist/src/node-runtime.js'
@@ -48,6 +53,53 @@ test('managedNodeVersionFromEngine pins the lower bound of DSH engines.node', ()
   for (const range of ['', null, undefined, '*', 'latest', 'not-a-range']) {
     assert.equal(managedNodeVersionFromEngine(range), MANAGED_NODE_VERSION_FALLBACK)
   }
+})
+
+test('managedNodeVersionSatisfies parses common semver ranges and unions', () => {
+  const range = '^24.22.3 || >=26.13.1'
+  assert.equal(managedNodeVersionSatisfies('26.15.1', range), true)
+  assert.equal(managedNodeVersionSatisfies('26.13.1', range), true)
+  assert.equal(managedNodeVersionSatisfies('26.13.0', range), false)
+  assert.equal(managedNodeVersionSatisfies('24.22.3', range), true)
+  assert.equal(managedNodeVersionSatisfies('24.22.2', range), false)
+  assert.equal(managedNodeVersionSatisfies('25.0.0', range), false)
+  assert.equal(managedNodeVersionSatisfies('27.0.0', range), true)
+  assert.equal(managedNodeVersionSatisfies('26.15.1', '>=26.13.1 <27'), true)
+  assert.equal(managedNodeVersionSatisfies('27.0.0', '>=26.13.1 <27'), false)
+  assert.equal(managedNodeVersionSatisfies('24.22.4', '>24.22.3 <=24.22.4'), true)
+  assert.equal(managedNodeVersionSatisfies('24.22.3', '>24.22.3 <=24.22.4'), false)
+  assert.equal(managedNodeVersionSatisfies('26.15.9', '~26.15.1'), true)
+  assert.equal(managedNodeVersionSatisfies('26.16.0', '~26.15.1'), false)
+  assert.equal(managedNodeVersionSatisfies('24.22.3', '=24.22.3'), true)
+  assert.equal(managedNodeVersionSatisfies('24.22.3', 'v24.22.3'), true)
+  assert.equal(managedNodeVersionSatisfies('26.15.1', '*'), true)
+  assert.equal(managedNodeVersionSatisfies('26.15.1', 'latest'), true)
+  assert.equal(managedNodeVersionSatisfies('26.15.1', 'not-a-range'), false)
+  assert.equal(managedNodeVersionSatisfies('26.15.1-rc.1', range), false)
+  assert.equal(managedNodeVersionSatisfies('0.0.9', '^0.0'), true)
+  assert.equal(managedNodeVersionSatisfies('0.1.0', '^0.0'), false)
+})
+
+test('selectManagedNodeVersion prefers the newest allowed release and honors an explicit setting', () => {
+  const range = '^24.22.3 || >=26.13.1'
+  assert.equal(MANAGED_NODE_VERSION_PREFERRED, '26.15.1')
+  // A previously installed 24.x is reusable, but the preferred 26.15.1 is installed when allowed.
+  assert.equal(selectManagedNodeVersion(range, { installed: ['24.22.3'] }), '26.15.1')
+  // With both installed, pick the highest satisfying installed release.
+  assert.equal(selectManagedNodeVersion(range, { installed: ['24.22.3', '26.15.1', 'v26.14.0'] }), '26.15.1')
+  assert.equal(selectManagedNodeVersion(range, { installed: ['24.22.3', '26.16.0'] }), '26.16.0')
+  assert.equal(selectManagedNodeVersion('^24.22.3', { installed: ['24.22.3'] }), '24.22.3')
+  assert.equal(selectManagedNodeVersion('>=26.13.1 <26.15.0', { installed: ['26.13.1'] }), '26.13.1')
+  assert.equal(selectManagedNodeVersion('*', { preferredVersion: '26.14.0' }), '26.14.0')
+  assert.equal(selectManagedNodeVersion('latest', { preferredVersion: '26.14.0' }), '26.14.0')
+  // Explicit setting overrides auto selection; latest behaves as auto.
+  assert.equal(selectManagedNodeVersion(range, { setting: '24.22.3' }), '24.22.3')
+  assert.equal(selectManagedNodeVersion(range, { setting: 'latest' }), '26.15.1')
+  // Invalid ranges keep the legacy lower-bound behavior.
+  assert.equal(selectManagedNodeVersion('not-a-range', { installed: ['24.22.3'] }), MANAGED_NODE_VERSION_FALLBACK)
+  // Bounded ranges choose the newest known release that actually satisfies them.
+  assert.equal(selectManagedNodeVersion('<26.13.1'), '24.22.3')
+  assert.equal(selectManagedNodeVersion('<=26.13.1'), '26.13.1')
 })
 
 test('buildNodeScanScript lists managed builds without any network access', () => {
@@ -152,6 +204,116 @@ test('ensureRemoteNode installs the pinned build when only another version is pr
   assert.ok(steps.includes('checksum'))
   assert.ok(steps.includes('install'))
   assert.ok(steps.includes('ready'))
+})
+
+test('ensureRemoteNode reuses the highest installed managed build allowed by engines.node', async () => {
+  const range = '^24.22.3 || >=26.13.1'
+  const ssh = fakeNodeSsh({
+    scan: `NODE\t24.22.3\t${NODE_DIR}/v24.22.3\nNODE\t26.15.1\t${NODE_DIR}/v26.15.1\n`,
+  })
+  const result = await ensureRemoteNode(ssh, {
+    facts: makeFacts(),
+    layout: LAYOUT,
+    engineRange: range,
+    nodeVersionSetting: 'auto',
+  })
+  assert.equal(result.version, '26.15.1')
+  assert.equal(result.installed, false)
+  assert.equal(result.npxPath, `${NODE_DIR}/v26.15.1/bin/npx`)
+  assert.equal(ssh.calls.length, 1, 'both builds are already present; only the scan runs')
+})
+
+test('ensureRemoteNode installs 26.15.1 when only the compatible 24.x build is present', async () => {
+  const ssh = fakeNodeSsh({
+    scan: `NODE\t24.22.3\t${NODE_DIR}/v24.22.3\n`,
+    checksum: { code: 0, stdout: `CHECKSUM\thttps://nodejs.org/dist\t${SHA}\n` },
+  })
+  const events = []
+  const result = await ensureRemoteNode(ssh, {
+    facts: makeFacts(),
+    layout: LAYOUT,
+    engineRange: '^24.22.3 || >=26.13.1',
+    nodeVersionSetting: 'auto',
+    onProgress: (event) => events.push(event),
+  })
+  assert.equal(result.version, '26.15.1')
+  assert.equal(result.installed, true)
+  assert.equal(ssh.calls.length, 3, 'scan, checksum and install each run once')
+  assert.ok(ssh.calls[1].command.includes("VERSION='26.15.1'"), ssh.calls[1].command)
+  assert.ok(events.some((event) => event.step === 'install' && event.version === '26.15.1'))
+})
+
+test('ensureRemoteNode falls back to an installed compatible build when 26.15.1 cannot be installed', async () => {
+  const ssh = fakeNodeSsh({
+    scan: `NODE\t24.22.3\t${NODE_DIR}/v24.22.3\n`,
+    checksum: { code: 0, stdout: `CHECKSUM\thttps://nodejs.org/dist\t${SHA}\n` },
+    install: (options) => {
+      options.onStdout?.('FAILED\tdownload\n')
+      return { code: 6, stdout: '', stderr: '' }
+    },
+  })
+  const events = []
+  const result = await ensureRemoteNode(ssh, {
+    facts: makeFacts(),
+    layout: LAYOUT,
+    engineRange: '^24.22.3 || >=26.13.1',
+    nodeVersionSetting: 'auto',
+    onProgress: (event) => events.push(event),
+  })
+  assert.equal(result.version, '24.22.3')
+  assert.equal(result.installed, false)
+  assert.equal(result.npxPath, `${NODE_DIR}/v24.22.3/bin/npx`)
+  assert.equal(ssh.calls.length, 3)
+  assert.ok(events.some((event) => event.step === 'fallback' && event.version === '24.22.3'))
+})
+
+test('ensureRemoteNode falls back after a resolution failure and never falls back for an explicit setting', async () => {
+  const range = '^24.22.3 || >=26.13.1'
+  const noRelease = fakeNodeSsh({
+    scan: `NODE\t24.22.3\t${NODE_DIR}/v24.22.3\n`,
+    checksum: { code: 5 },
+  })
+  const fallback = await ensureRemoteNode(noRelease, {
+    facts: makeFacts(),
+    layout: LAYOUT,
+    engineRange: range,
+    nodeVersionSetting: 'auto',
+  })
+  assert.equal(fallback.version, '24.22.3')
+  assert.equal(noRelease.calls.length, 2, 'scan, then the failed checksum resolution')
+
+  const pinned = fakeNodeSsh({
+    scan: `NODE\t26.15.1\t${NODE_DIR}/v26.15.1\n`,
+    checksum: { code: 5 },
+  })
+  await assert.rejects(
+    () =>
+      ensureRemoteNode(pinned, {
+        facts: makeFacts(),
+        layout: LAYOUT,
+        engineRange: range,
+        nodeVersionSetting: '24.22.3',
+      }),
+    (error) => error.code === 'remote-node-install-failed',
+  )
+})
+
+test('ensureRemoteNode does not fall back to an installed build the engine range rejects', async () => {
+  const ssh = fakeNodeSsh({
+    scan: `NODE\t24.22.3\t${NODE_DIR}/v24.22.3\n`,
+    checksum: { code: 5 },
+  })
+  await assert.rejects(
+    () =>
+      ensureRemoteNode(ssh, {
+        facts: makeFacts(),
+        layout: LAYOUT,
+        engineRange: '>=26.13.1 <26.15.0',
+        nodeVersionSetting: 'auto',
+      }),
+    (error) => error.code === 'remote-node-install-failed',
+  )
+  assert.equal(ssh.calls.length, 2)
 })
 
 test('ensureRemoteNode reports a typed failure and keeps its reason attached', async () => {

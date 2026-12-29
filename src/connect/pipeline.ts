@@ -7,7 +7,8 @@ import { errors } from '../errors.js'
 import type { HostRuntime } from '../host-runtime.js'
 import { disposeSsh, scheduleReconnect } from '../host-lifecycle.js'
 import { layoutForRuntime, type RemoteLayout } from '../layout.js'
-import { applyManagedNodeFacts, managedNodeVersionFromEngine } from '../node-runtime.js'
+import { applyManagedNodeFacts } from '../node-runtime.js'
+import { selectManagedNodeVersion } from '../node-selection.js'
 import type { RemoteFacts } from '../probe.js'
 import { requestHostKey } from '../prompts.js'
 import { registryNamesInstance, registryRecords } from '../remote-web/registry.js'
@@ -268,12 +269,16 @@ async function connectPipeline(ctx: ConnectCtx, runtime: HostRuntime): Promise<v
         viewRev: Number(runtime.remote.viewRev) || 0,
       }
     } else {
-      const managedVersion = managedNodeVersionFromEngine(ctx.engineNodeRange())
+      const engineRange = ctx.engineNodeRange()
+      const nodeVersionSetting = ctx.settings().bootstrap.nodeVersion
+      const managedVersion = selectManagedNodeVersion(engineRange, { setting: nodeVersionSetting })
       const nodeLayout = layoutForRuntime({ facts })
       log('info', `managed Node: expecting v${managedVersion} in ${nodeLayout.nodeDir}`)
       const managed = await ctx.deps.ensureNode(runtime.ssh, {
         facts,
         layout: nodeLayout,
+        engineRange: engineRange ?? undefined,
+        nodeVersionSetting,
         version: managedVersion,
         onProgress: (event) => ctx.progress.nodeProgress(runtime, event),
       })

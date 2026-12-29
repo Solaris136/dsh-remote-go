@@ -357,6 +357,7 @@ interface SettingsView {
   logLevel: 'error' | 'warn' | 'info' | 'debug'
   bootstrap: {
     profile: string             // 远端 profile（默认 web；拒绝 desktop）
+    nodeVersion: string         // 托管 Node 选择：auto（默认，按 engines.node 选最新兼容版本）/ 完整稳定版本如 26.15.1 或 24.22.3
   }
 }
 

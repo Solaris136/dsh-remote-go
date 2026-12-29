@@ -19,6 +19,7 @@ export interface ConnectProgressRuntime extends ConnectLogRuntime {
 export interface NodeProgressEvent {
   step?: string
   version?: string
+  source?: string
   bytes?: unknown
 }
 export interface ConnectProgressOptions {
@@ -99,6 +100,14 @@ export function createConnectProgress(options: ConnectProgressOptions) {
       const mb = Math.max(0, Math.round(Number(event.bytes ?? 0) / (1024 * 1024)))
       log(runtime, 'info', `downloading managed Node v${event.version} (${mb} MB so far)`)
       phase(runtime, 'bootstrap', 'downloading-node', { version: event.version, mb })
+      return
+    }
+    if (event.step === 'fallback') {
+      log(
+        runtime,
+        'warn',
+        `managed Node v${event.source ?? event.version} could not be installed; using installed v${event.version}`,
+      )
       return
     }
     if (event.step === 'ready') {

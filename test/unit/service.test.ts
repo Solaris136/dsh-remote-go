@@ -141,7 +141,29 @@ test('the managed Node version follows the local DSH engines.node', async () => 
   const host = await createHost(service)
   await service.connect(host.id)
   await waitFor(() => service.snapshot().hosts[0].status === 'connected', { label: 'connected' })
-  assert.deepEqual(versions, ['25.1.0'])
+  // The engine lower bound stays a valid fallback, but the preferred modern managed release wins when allowed.
+  assert.deepEqual(versions, ['26.15.1'])
+  await service.shutdown()
+})
+
+test('connect passes engines.node and explicit bootstrap.nodeVersion to managed Node provisioning', async () => {
+  const calls = []
+  const { service } = await makeTestService({
+    engineNodeRange: '^24.22.3 || >=26.13.1',
+    ensureNode: async (_ssh, options) => {
+      calls.push(options)
+      return managedNodeFixture(options.version)
+    },
+  })
+  await service.saveSettings({ bootstrap: { nodeVersion: '24.22.3' } })
+  const host = await createHost(service)
+  await service.connect(host.id)
+  await waitFor(() => service.snapshot().hosts[0].status === 'connected', { label: 'connected' })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].engineRange, '^24.22.3 || >=26.13.1')
+  assert.equal(calls[0].nodeVersionSetting, '24.22.3')
+  assert.equal(calls[0].version, '24.22.3')
+  assert.equal(service.snapshot().hosts[0].remote.nodeVersion, '24.22.3')
   await service.shutdown()
 })
 connectTest(

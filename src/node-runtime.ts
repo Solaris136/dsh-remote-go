@@ -4,14 +4,13 @@ import { errors } from './errors.js'
 import type { RemoteGoError } from './errors.js'
 import type { BilingualText } from './util.js'
 import { headTail, messageOf, shellQuote } from './util.js'
-import { MIN_NODE_VERSION, normalizeVersion, parseVersion } from './version.js'
+import { MANAGED_NODE_VERSION_FALLBACK, highestInstalledForRange, selectManagedNodeVersion } from './node-selection.js'
+import { normalizeNodeVersionSetting, normalizeVersion, parseVersion } from './version.js'
 import { buildNodeChecksumScript, buildNodeInstallScript, parseNodeChecksumOutput } from './node/download.js'
 import type { NodeRelease } from './node/download.js'
 import type { RemoteFacts } from './probe.js'
 import type { RemoteLayout } from './layout.js'
 import type { SshExecOptions, SshPort } from './ssh-port.js'
-
-export const MANAGED_NODE_VERSION_FALLBACK = MIN_NODE_VERSION
 
 /** One managed Node installation the scan found under `nodeDir`. */
 export interface NodeInstallation {
@@ -41,22 +40,6 @@ export interface ManagedNode {
 export type NodeSetupFailure = { ok: false; reason: string; technical?: string }
 /** The normalized result of one remote command. */
 type RemoteResult = { code: number; stdout: string; stderr: string }
-
-export function managedNodeVersionFromEngine(range: unknown, fallback: string = MANAGED_NODE_VERSION_FALLBACK): string {
-  const text = String(range ?? '').trim()
-  if (text === '') return normalizeVersion(fallback)
-  const first = text.split('||')[0].trim()
-  if (first === '' || first === '*' || first === 'latest') return normalizeVersion(fallback)
-  // A strict `>` needs the next patch; `>=`, `^`, `~`, `=` and a bare version all mean that version
-  // itself.
-  const strict = /^>\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(first)
-  if (strict && !first.startsWith('>=')) {
-    return normalizeVersion(`${Number(strict[1])}.${Number(strict[2] ?? 0)}.${Number(strict[3] ?? 0) + 1}`)
-  }
-  const match = /(?:>=|\^|~|=)?\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(first)
-  if (!match) return normalizeVersion(fallback)
-  return normalizeVersion(`${Number(match[1])}.${Number(match[2] ?? 0)}.${Number(match[3] ?? 0)}`)
-}
 
 const NODE_SCAN_TIMEOUT_MS = 30_000
 const NODE_CHECKSUM_TIMEOUT_MS = 240_000
@@ -277,6 +260,10 @@ export interface EnsureRemoteNodeOptions {
   facts?: Partial<RemoteFacts>
   layout: RemoteLayout
   version?: unknown
+  /** DSH engines.node range; when given, installed builds and automatic selection are considered. */
+  engineRange?: unknown
+  /** bootstrap.nodeVersion: 'auto' or an explicit pinned version. */
+  nodeVersionSetting?: unknown
   bases?: readonly string[]
   onProgress?: (event: NodeInstallEvent) => void
 }
@@ -284,12 +271,16 @@ export interface EnsureRemoteNodeOptions {
 export async function ensureRemoteNode(ssh: SshPort, options: EnsureRemoteNodeOptions): Promise<ManagedNode> {
   const facts = options.facts ?? {}
   const layout = options.layout
-  const version = normalizeVersion(options.version ?? MANAGED_NODE_VERSION_FALLBACK)
+  const setting = normalizeNodeVersionSetting(options.nodeVersionSetting)
+  const explicitSetting = setting !== 'auto'
+  const engineAware = options.engineRange !== undefined || options.nodeVersionSetting !== undefined
+  if (options.version !== undefined && !parseVersion(normalizeVersion(options.version))) {
+    throw errors.internal(`invalid managed Node version: ${normalizeVersion(options.version)}`)
+  }
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {}
   if (!layout?.nodeDir || !layout?.downloadDir) {
     throw errors.internal('remote layout is missing the managed Node directories')
   }
-  if (!parseVersion(version)) throw errors.internal(`invalid managed Node version: ${version}`)
   if (!facts.home || !String(layout.nodeDir).startsWith('/')) {
     throw nodeError({
       zh: '远端主目录未知，无法准备托管的 Node。',
@@ -327,36 +318,59 @@ export async function ensureRemoteNode(ssh: SshPort, options: EnsureRemoteNodeOp
     })
   }
 
-  onProgress({ step: 'check', version })
   const installed = await scanManagedNode(ssh, layout)
+  const version = explicitSetting
+    ? setting
+    : engineAware
+      ? selectManagedNodeVersion(options.engineRange, {
+          installed: installed.map((entry) => entry.version),
+          preferredVersion: options.version,
+        })
+      : normalizeVersion(options.version ?? MANAGED_NODE_VERSION_FALLBACK)
+  if (!parseVersion(version)) throw errors.internal(`invalid managed Node version: ${version}`)
+  onProgress({ step: 'check', version })
   let current: NodeInstallation | null = installed.find((entry) => entry.version === version) ?? null
   let installedNow = false
+  const fallbackCandidate = (): NodeInstallation | null =>
+    !explicitSetting && engineAware ? highestInstalledForRange(installed, options.engineRange) : null
   if (!current) {
     onProgress({ step: 'checksum', version })
     const resolved = await resolveNodeRelease(ssh, { layout, version, arch, bases: options.bases })
+    let failure: { detail: BilingualText; technical?: string } | null = null
     if (resolved.ok === false) {
-      throw nodeError(resolveFailureDetail(resolved.reason, version), resolved.technical ?? `reason=${resolved.reason}`)
+      failure = {
+        detail: resolveFailureDetail(resolved.reason, version),
+        technical: resolved.technical ?? `reason=${resolved.reason}`,
+      }
+    } else {
+      onProgress({ step: 'install', version })
+      const install = await installNodeRelease(ssh, {
+        layout,
+        release: resolved.release,
+        bases: options.bases,
+        onProgress,
+      })
+      if (install.ok === false) {
+        failure = {
+          detail: {
+            zh: `自动安装 Node ${version} 失败（${install.reason}）。`,
+            en: `Automatically installing Node ${version} failed (${install.reason}).`,
+          },
+          technical: install.technical,
+        }
+      } else {
+        current = { version, dir: install.dir }
+        installedNow = true
+      }
     }
-    onProgress({ step: 'install', version })
-    const install = await installNodeRelease(ssh, {
-      layout,
-      release: resolved.release,
-      bases: options.bases,
-      onProgress,
-    })
-    if (install.ok === false) {
-      throw nodeError(
-        {
-          zh: `自动安装 Node ${version} 失败（${install.reason}）。`,
-          en: `Automatically installing Node ${version} failed (${install.reason}).`,
-        },
-        install.technical,
-      )
+    if (failure) {
+      const fallback = fallbackCandidate()
+      if (!fallback) throw nodeError(failure.detail, failure.technical)
+      current = fallback
+      onProgress({ step: 'fallback', version: fallback.version, source: version })
     }
-    current = { version, dir: install.dir }
-    installedNow = true
   }
-  onProgress({ step: 'ready', version })
+  onProgress({ step: 'ready', version: current.version })
   const nodeBinDir = `${current.dir}/bin`
   return {
     managed: true,
