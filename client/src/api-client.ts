@@ -248,6 +248,29 @@ const api = {
       return false
     }
   },
+  /** Ask the local Host to show one Windows system notification for a remote page; never logs its copy. */
+  async sendNotification(input: { title?: string; body?: string; tag?: string }): Promise<boolean> {
+    try {
+      const payload = await post<{ delivered?: unknown }>('/notifications', {
+        title: input.title,
+        body: input.body,
+        tag: input.tag,
+      })
+      return payload.delivered === true
+    } catch (_error) {
+      // swallow-ok: an unavailable notification bridge degrades to no system toast, not a broken page
+      return false
+    }
+  },
+  /** Probe whether this Host can show Windows toasts without showing one. */
+  async notificationSupported(): Promise<boolean> {
+    try {
+      const payload = await post<{ granted?: unknown }>('/notifications', { probe: true })
+      return payload.granted === true
+    } catch (_error) {
+      return false
+    }
+  },
 }
 
 /** The one `/state` feed: SSE, else a three-second poll, plus an exponential-backoff rebuild in the background. */

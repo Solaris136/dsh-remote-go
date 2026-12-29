@@ -15,8 +15,9 @@ export const PLUGIN_VERSION = '0.5.0'
 export const MIN_DSH_VERSION = '0.4.0-rc.1'
 /** The Host ↔ Client contract (docs/api.md): 2.15 added per-host port mappings (`remotePort` / `portMappings` /
  * `portMaps`), attach modes (`attachMode` / `attachUrl` / `attachLogPath` / `attachTokenSaved`) and the
- * `port-map-failed` / `attach-failed` codes; 2.16 adds the stable UI tunnel `localPort` and per-host remote UI state
- * (`GET/PUT /hosts/:id/ui-state`, `GET /hosts/:id/ui-state.js`) without removing anything. */
+ * `port-map-failed` / `attach-failed` codes; 2.16 adds the stable UI tunnel `localPort`, per-host remote UI state
+ * (`GET/PUT /hosts/:id/ui-state`, `GET /hosts/:id/ui-state.js`), and `POST /notifications` (capability probe and
+ * Windows toast delivery with a short duplicate-suppression window) without removing or changing existing routes/fields. */
 export const API_VERSION = '2.16'
 export const DEFAULT_KEY_PATH = '~/.ssh/id_rsa'
 export const REMOTE_START_TIMEOUT_MS = 300_000

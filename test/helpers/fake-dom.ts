@@ -130,6 +130,16 @@ export function fakeNode(tag) {
     getBoundingClientRect() {
       return this.rect
     },
+    cloneNode() {
+      const copy = fakeNode(this.tagName)
+      copy.attributes = { ...this.attributes }
+      copy.className = this.className
+      copy.style.cssText = this.style.cssText || ''
+      for (const key of ['left', 'right', 'top', 'width', 'height', 'display', 'zIndex']) {
+        if (this.style[key] !== undefined) copy.style[key] = this.style[key]
+      }
+      return copy
+    },
   }
   return node
 }

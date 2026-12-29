@@ -267,6 +267,36 @@ async function createDesktopCarrier(
     markCarrierReady(entry)
     syncCarrierCaption(entry, false)
   })
+  // Every new-window request the desktop shell refuses (window.open, target=_blank, modified clicks)
+  // reaches its owner through this lease-scoped listener. Route web URLs to the Windows browser here.
+  const tellBlocked = () => {
+    const text = typeof switcher.translate === 'function' ? switcher.translate('externalLinkBlocked') : ''
+    if (text !== '' && typeof switcher.notice === 'function') switcher.notice(text)
+  }
+  try {
+    if (typeof bridge.onOpenRequested === 'function') {
+      entry.windowOpenOff = bridge.onOpenRequested(entry.lease, (url) => {
+        if (entry.view !== view) return
+        const safe = externalUrlOf(url)
+        if (safe === null) {
+          tellBlocked()
+          return
+        }
+        // Same-origin remote routes stay inside the framed app instead of becoming a loose browser tab.
+        try {
+          const remoteOrigin = new URL(entry.url).origin
+          if (new URL(safe).origin === remoteOrigin) return
+        } catch (_error) {
+          // swallow-ok: an unparsable carrier URL cannot prove same-origin, so the validated link opens
+        }
+        if (openExternalUrl(safe) !== 'opened') {
+          tellBlocked()
+        }
+      })
+    }
+  } catch (_error) {
+    // swallow-ok: a shell without the listener still has the injected window.open and anchor capture
+  }
   root.append(style, view, errorLayer)
   if (grip !== null) root.append(grip)
   document.body.appendChild(root)

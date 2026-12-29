@@ -166,6 +166,14 @@ async function disposeCarrier(entry: MaybeCarrier) {
 /** Hand one desktop guest back to the shell: injected row, DOM, then the lease itself. */
 async function disposeDesktopCarrier(entry: CarrierEntry) {
   await flushDesktopUiState(entry)
+  if (typeof entry.windowOpenOff === 'function') {
+    try {
+      entry.windowOpenOff()
+    } catch (_error) {
+      // swallow-ok: the shell may already have dropped the lease's listener
+    }
+    entry.windowOpenOff = null
+  }
   if (entry.rowInstalled === true) fireGuestScript(entry, 'window.__drgHostRow && window.__drgHostRow.destroy()')
   if (entry.root.parentNode !== null) entry.root.parentNode.removeChild(entry.root)
   const bridge = desktopBrowserBridge()

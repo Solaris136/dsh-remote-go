@@ -9,6 +9,8 @@ import type { RawHostEntry } from './host-registry.js'
 import { redactObject } from './redact.js'
 import type { RemoteGoService } from './service.js'
 import { nowIso } from './util.js'
+import { deliverSystemNotification, normalizeNotification, notificationsSupported } from './notifications.js'
+import type { NotificationDelivery, SystemNotification } from './notifications.js'
 const MAX_BODY_BYTES = 1 * 1024 * 1024
 /** An oversized body is the caller's mistake, not a business conflict (409). */
 const PAYLOAD_TOO_LARGE = 413
@@ -22,6 +24,12 @@ export interface ApiOptions {
   /** The logger this module reports through; both methods are optional (a test passes `{}`). */
   logger?: { warn?: (...args: unknown[]) => void; error?: (...args: unknown[]) => void }
   diagnostics?: () => Record<string, unknown>
+  /** Override the Windows toast delivery in tests; production spawns the short-lived PowerShell host. */
+  notify?: (input: SystemNotification) => Promise<NotificationDelivery>
+  /** Override the platform probe in tests; production follows the local Host OS. */
+  notificationsSupported?: () => boolean
+  /** Override the clock in tests for the duplicate-suppression window. */
+  now?: () => number
 }
 export interface Api {
   handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>
@@ -38,6 +46,10 @@ export function createApi(options: ApiOptions): Api {
   const { service, logger = console } = options
   // Both SSE channels: subscriber sets, caps, heartbeat, 150 ms coalescing and cursor replay.
   const hub: EventHub = createEventHub({ service, logger })
+  const notify = options.notify ?? ((input: SystemNotification) => deliverSystemNotification(input))
+  const notifySupported = options.notificationsSupported ?? (() => notificationsSupported())
+  const clock = options.now ?? (() => Date.now())
+  let lastNotification: { key: string; at: number } | null = null
 
   function readJson(req: IncomingMessage): Promise<JsonBody> {
     return new Promise((resolve, reject) => {
@@ -133,6 +145,33 @@ export function createApi(options: ApiOptions): Api {
       const { id } = await readJson(req)
       service.setActiveHost(typeof id === 'string' ? id : null)
       return { ok: true }
+    },
+    'POST /notifications': async (req) => {
+      const body = await readJson(req)
+      // A capability probe answers whether this Host can show a system toast without showing one.
+      if (body.probe === true) return { ok: true, delivered: false, granted: notifySupported() }
+      if (!notifySupported()) return { ok: true, delivered: false, reason: 'unsupported' }
+      const notification = normalizeNotification(body)
+      if (notification === null) {
+        throw errors.invalidInput('notification', {
+          zh: '通知标题和正文不能都为空。',
+          en: 'A notification needs a title or a body.',
+        })
+      }
+      // Two delivery paths can race for the same completion; identical copy in the same second shows once.
+      const key = notification.tag + '\u0000' + notification.title + '\u0000' + notification.body
+      const at = clock()
+      if (
+        lastNotification !== null &&
+        lastNotification.key === key &&
+        at - lastNotification.at < 1500 &&
+        at >= lastNotification.at
+      ) {
+        return { ok: true, delivered: true, deduped: true }
+      }
+      const result = await notify(notification)
+      if (result.delivered === true) lastNotification = { key, at }
+      return { ok: true, delivered: result.delivered === true, reason: result.reason, deduped: false }
     },
   }
   const HOST_ACTIONS: Record<string, HostAction> = {

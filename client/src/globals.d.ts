@@ -39,6 +39,14 @@ declare global {
     __drgStoragePartition?: string
     /** A global the injected caption script reads off the guest's own `window`. */
     MutationObserver: typeof MutationObserver
+    /** Guest-only: watched for header geometry changes; absent on some restricted pages. */
+    ResizeObserver?: typeof ResizeObserver
+    /** Guest-only: replaced by the capability bridge; optional so a frozen page keeps its own. */
+    Notification?: unknown
+    /** Guest-only: wrapped so service-worker notifications use the same capability bridge. */
+    ServiceWorkerRegistration?: {
+      prototype?: { showNotification?: (title?: unknown, options?: { body?: unknown; tag?: unknown }) => unknown }
+    }
   }
 
   /** `window.__DSH_BOOT__`: only the release identity is read here (see `readBootVersion`). */
@@ -67,6 +75,8 @@ declare global {
   interface DshDesktopBrowser {
     acquire(owner: string): Promise<DesktopReservation>
     release(lease: string): Promise<void>
+    /** Main forwards a guest's blocked new-window URL for the lease; a plugin takes it over here. */
+    onOpenRequested?(lease: string, listener: (url: string) => void): () => void
   }
 
   /** The row handle a page carries at `window.__drgHostRow`; `update` reports the install status. */

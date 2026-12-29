@@ -6,6 +6,8 @@ const switcher: SwitcherState = {
   labels: { local: 'Local', addHost: 'Add host', manage: 'Manage hosts', exit: 'Exit remote' },
   dispatch: null,
   labelsOf: null,
+  notice: null,
+  translate: null,
   installed: false,
 }
 function switcherPayload(): SwitcherPayload {

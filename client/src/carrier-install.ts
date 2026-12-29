@@ -22,7 +22,14 @@ async function installCapabilityBridge(entry: MaybeCarrier): Promise<boolean> {
 }
 /** Hand one bridge answer back to the guest; the desktop carrier has no direct callback, only this eval channel. */
 function replyToGuest(entry: MaybeCarrier, id: unknown, result: { ok?: unknown } | null | undefined) {
-  const payload = JSON.stringify({ id: String(id), ok: Boolean(result && result.ok === true) })
+  const receipt = result && typeof result === 'object' ? (result as Record<string, unknown>) : {}
+  const payload = JSON.stringify({
+    id: String(id),
+    ok: receipt.ok === true,
+    ...(typeof receipt.delivered === 'boolean' ? { delivered: receipt.delivered } : {}),
+    ...(typeof receipt.granted === 'boolean' ? { granted: receipt.granted } : {}),
+    ...(typeof receipt.reason === 'string' ? { reason: receipt.reason } : {}),
+  })
   fireGuestScript(entry, 'window.__drgCapabilityReply && window.__drgCapabilityReply(' + payload + ')')
 }
 /** The row's intent poll: one drain at a time, a 5 s ceiling, so a silent guest cannot block it forever. */
@@ -48,7 +55,13 @@ function startHostRowPoll(entry: CarrierEntry) {
         for (const intent of value) {
           // A rail report is news about the band, not a click: it moves the menubar and never reaches the dispatch.
           if (isCaptionSidebarIntent(intent)) {
-            applyGuestSidebar(entry, intent.collapsed === true, typeof intent.start === 'string' ? intent.start : '')
+            applyGuestSidebar(
+              entry,
+              intent.collapsed === true,
+              typeof intent.start === 'string' ? intent.start : '',
+              intent.headerLeft,
+              intent.dragGaps,
+            )
             continue
           }
           // Every guest intent goes through the same allow-list and hostId override as the browser frame.

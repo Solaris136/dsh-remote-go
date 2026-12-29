@@ -35,7 +35,29 @@ function sanitizeGuestIntent(intent: GuestIntentLike, hostId: string): SafeGuest
       }
     }
     if (action === 'open-external') return { action, url: intent.url }
-    if (action === 'notify') return { action, code: intent.code, tone: intent.tone, text: intent.text }
+    if (action === 'notify') {
+      // The guest page is untrusted: keep only bounded strings on the system-notification path.
+      const clip = (value: unknown, max: number): string =>
+        typeof value === 'string'
+          ? value
+              .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, max)
+          : ''
+      return {
+        action,
+        code: intent.code,
+        tone: intent.tone,
+        text: intent.text,
+        hostId,
+        system: intent.system === true,
+        granted: intent.granted === true,
+        title: clip(intent.title, 120),
+        body: clip(intent.body, 500),
+        tag: typeof intent.tag === 'string' ? intent.tag.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 64) : '',
+      }
+    }
     return { action }
   }
   const target = typeof intent.target === 'string' ? intent.target : ''

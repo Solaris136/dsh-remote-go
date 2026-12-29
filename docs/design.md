@@ -12,7 +12,7 @@
 - 远端运行时只有一条路径：**插件托管的 Node + `npx`**，DSH 版本与本机**精确一致**；不依赖、不修改系统 Node。
 
 ## 2. 非目标
-- 不做插件自己的独立窗口、沉浸模式、本机通知、多窗口分屏（用户点远端界面里的外链时，由**顶层标签页**打开那一个链接，见 §4.8）。
+- 不做插件自己的独立窗口、沉浸模式、多窗口分屏（用户点远端界面里的外链时，由**顶层标签页**或 Windows 默认浏览器打开；远端 Web Notification 由本地 Host 转成系统 Toast，见 §4.8）。
 - 不做通用反代：浏览器端的同源代理只服务**已连接主机自己的回环隧道**，不代理任意 URL、不缓存、不改写业务内容。
 - 不接管远端插件、远端设置或远端凭据（这些在远端界面里操作）；本插件**不写远端 `~/.dsh`**。
 - 不复制会话、工作区、附件与缓存，不做远端 → 本地的数据迁移；不迁移旧版的隔离运行时目录。
@@ -57,7 +57,8 @@
 
 1. 用 `GET /hosts/:id/open` 取一次性 token 的本地回环 URL 并校验 `http://127.0.0.1:` 前缀；URL 与主机绑定，只会交给它自己的窗口。
 2. 经桌面桥 `window.dshDesktop.browser.acquire` 取 guest lease，创建 Chromium guest（`<webview>`）**铺满整个窗口**。guest 是 Web 构建、没有 preload，每次加载后都要注入桌面窗口标记（`<html data-windows-titlebar>` + `--dsh-windows-titlebar-height`，高度读本地页面；全屏标记 `data-fullscreen`）：页面自己让出标题栏那一条，两边才是**同一套栅格**（侧边栏行高、入口页留白、居中浮层与 `position:fixed` 元素对齐；不注入时差 10–40px）。注入失败或窗口本没有这条带（macOS、Web 构建）时退回「guest 整体下移一条」——**任何时候都只有一条标题栏**。
-3. guest 盖住标题栏那一条后，拖拽与本地菜单要补回来：carrier 在标题栏区域放一条 `-webkit-app-region: drag` 拖拽条（guest 自己固定控件只占左侧 84px），并在 `<html>` 上加 `drg-caption-live` 把宿主标题栏菜单抬到 guest 之上；回本地页时一起撤掉。
+   在 Windows 桌面端，注入的 `#drg-guest-topbar` 样式进一步把远端对话区顶栏（`header[data-window-drag]` 内含 `[data-conversation-header-leading]`）以负外边距抬入标题带，压成与本地原生 DSH 一致的单行（`position:relative;z-index:2`，`padding-right:148px` 给本地窗口按钮留位），同时把承载它的中间列改为 `overflow:visible` 以免被圆角容器裁掉；侧栏仍留在标题带下方，全屏（`data-fullscreen`）时这些覆盖规则全部不生效。没有该 header 的远端页面只是保留原来的外观。
+3. guest 盖住标题栏那一条后，拖拽与本地菜单要补回来：carrier 在标题栏区域放 `-webkit-app-region: drag` 拖拽条，并在 `<html>` 上加 `drg-caption-live` 把宿主标题栏菜单抬到 guest 之上；回本地页时一起撤掉。拖拽条不能盖住 guest 自己的可交互控件：guest 侧镜像脚本按标题带中线用 `elementFromPoint` 扫描 `84px..innerWidth-140px`（避开左侧宿主菜单与右侧窗口按钮），把未压中按钮/链接/输入等交互元素的空闲区间（≥24px）以及顶栏左缘 `headerLeft` 随同一条队列上报；宿主在桌面载体据此生成/定位基础拖拽条与额外 `data-drg-grip-extra` 条，回退顺序是「停在已知 `headerLeft` 之前 → 只留左侧 84px 起的旧条」，未接管或收到空区间时全部隐藏。
 4. 标题栏菜单的位置由**当前画这条带的那一页**决定：壳的 preload 把「应用 / 编辑」挂在 `left: var(--dsh-windows-menu-start, 48px)`，DSH 自己的规则只在侧边栏折叠时把它抬到 84px。远端 rail 收起后，它自己的「新建会话」也固定在带上 48px（和本地一样），所以本地页必须跟着远端 rail 的状态走：guest 经同一条队列上报 `[data-sidebar-collapsed]` 与它自己解析出的 `--dsh-windows-menu-start`（装载时一次、之后每次变化一次），宿主把那个值（收起 84px / 展开 48px）写成 `<html>` 内联变量盖过 DSH 的规则，回本地页时删掉，规则重新归本地页。值是**读** guest 的解析结果而不是复刻数字，DSH 改数值时插件自动跟随；读不到（没有 `getComputedStyle`、取值为空或不像 inset）时退回本机常量 48 / 84px。否则收起后「新建会话」正好压在 48px 起的「应用」上（#63）。
 5. guest 每次 `did-stop-loading` 后，先补标题栏标记，再问一次 rail 状态、注入同一条主机条脚本；列表与状态经 `update(<payload>)` 推送，点击经 `window.__drgBridgeQueue` 队列轮询取回（一次 `executeJavaScript` 原子取走并清空，读取与清空分开会让落在中间的 intent 被吞掉）。顺序不能反（主机条按桌面栅格量到的品牌行定位）。
 
@@ -147,14 +148,15 @@
 
 | intent | 触发 | 顶层执行 | 回执 |
 |---|---|---|---|
-| `open-external` | 捕获阶段拦 `a[href]`（解析后跨 origin、绝对 http(s)、无凭据）；`window.open(http(s))` | `externalUrlOf` 再收窄 → `win.open(url,'_blank','noopener,noreferrer')`；只有 URL 不是 http(s) 时弹 toast | 无（同步动作） |
+| `open-external` | 捕获阶段拦 `a[href]`（解析后跨 origin 的 http(s)，含凭据/超长目标交给宿主拒绝）；`window.open` 的 http(s) 目标；桌面载体订阅壳的 `browser.onOpenRequested` 处理 `target=_blank`、修饰键与壳拒绝的新窗口 | `externalUrlOf` 再收窄 → 本地 `win.open(url,'_blank','noopener,noreferrer')`；被拒/不可用/没有本地浏览器时弹可见提示 | 无（同步动作）；桌面新窗口请求经 lease 订阅 |
 | `clipboard-write` | 覆写 frame 的 `navigator.clipboard.writeText` | 本页 `copyText`：`writeText` → 失败仍走 `execCommand('copy')` | `{ id, ok }` 经 `__drgCapabilityReply`（浏览器载体是直接返回的 promise）；frame 收到失败先用自己的 `execCommand` 兜底，再失败才 reject 并发 `notify` |
-| `notify` | 桥自己无法告知用户的失败（目前是剪贴板） | 复用浮层 toast（`toolStore.requestNotice`），`code` 由本页本地化 | 无 |
+| `notify` | 普通：桥无法告知用户的失败（剪贴板）或远端自由提示；`system:true`：远端 `Notification` 权限探测与通知投递 | 普通复用浮层 toast（`toolStore.requestNotice`）；`system:true` 探测/调用 Host `POST /notifications` 发 Windows Toast | 普通无；`system:true` 返回 `{ ok, delivered, granted?, reason? }` |
 
-- **链接**：只拦 `http(s)` 且**跨 origin**；同源链接、`download` 属性、以及插件自己注入的下载项（`data-drg-dir-download`）一律放行。**修饰键 / 非主键点击不动**（`button !== 0`、`ctrl/meta/shift/alt`）：那是用户要浏览器的默认语义（后台标签、新窗口、中键），桥不接管，与 chat 视图自带的 `openExternalLink` 守卫一致。普通左键点击会把手势激活传到父文档（**仅浏览器载体**；桌面 guest 是另一个 WebContents，不传递），所以顶层 `window.open` 拿得到浏览器要的手势。`noopener,noreferrer` 是硬约束（打开的站点既不能摸到本页 `window.opener`，Referer 也不能带上本页 URL——它含本地 launch token），代价是**成功打开也返回 `null`**，所以弹窗拦截无法可靠判定：桥不猜，也就不对被拦弹窗报错。行为变更：桥在捕获阶段接走点击，前端 `linkOpening='sidebar'` 设置对它覆盖的这类链接不再生效（issue #64 期望的正是「顶层开」而不是「远端页里再嵌一层」）。
+- **链接**：只拦解析后为 `http(s)` 且**跨 origin** 的目标；同源链接（含同源相对/绝对 `window.open`）、`download` 属性、以及插件自己注入的下载项（`data-drg-dir-download`）一律放行。普通左键点击在捕获阶段先于 React 的 `onClick` 接住；带凭据或超长的 http(s) URL 不会交给浏览器，而是转交宿主 `externalUrlOf` 拒绝并给出可见提示。**修饰键 / 非主键点击**在浏览器载体保持原生浏览器语义（新标签/新窗口/中键）；桌面载体里壳的 `setWindowOpenHandler` 拒绝新窗口后，只对通过 `allowedNavigation` 的 http(s) 目标发 `browserOpenRequested`，由插件经 `onOpenRequested` 交给 Windows 默认浏览器。普通左键点击会把手势激活传到父文档（**仅浏览器载体**；桌面 guest 是另一个 WebContents，不传递），所以顶层 `window.open` 拿得到浏览器要的手势。`noopener,noreferrer` 是硬约束（打开的站点既不能摸到本页 `window.opener`，Referer 也不能带上本页 URL——它含本地 launch token），代价是**成功打开也返回 `null`**：浏览器载体无法可靠判断本地浏览器是否接收，桥不猜；插件只在自己能判定的结果（`externalUrlOf` 拒绝、本地 `win.open` 抛错/返回不可用、桌面壳回调失败）上弹可见提示。行为变更：桥在捕获阶段接走点击，前端 `linkOpening='sidebar'` 设置对它覆盖的这类链接不再生效（issue #64 期望的正是「顶层开」而不是「远端页里再嵌一层」）。
+- **系统通知**：能力桥把 guest 的 `window.Notification` 与 `ServiceWorkerRegistration.prototype.showNotification` 换成本地转发实现。`Notification.permission` 恒为 `granted` 只说明页面允许调用；`requestPermission()` 向 Host `POST /notifications { probe:true }` 探测本机是否支持系统 Toast，非 Windows Host 返回 `denied`。构造通知/`showNotification` 只发 `{ action:'notify', system:true, title, body, tag }`（标题与正文都为空时跳过），宿主经 `normalizeNotification` 限长、清理控制字符后再投递。Toast 由短生命周期 PowerShell 读取环境变量并 XML 转义后调用 Windows Runtime；点击 Toast 由系统 `dsh://open` 调起/聚焦本地 DSH，**不能回调远端页面，也不能直接定位到具体主机或会话**。页面侧仍保留 `onclick`/`onclose` 等接口供前端脚本注册，但系统 Toast 点击无法触发它们（只有页面自己调用 `close()` 才会触发 close 生命周期）。普通 `notify`（剪贴板失败/自由文本）仍走本页 toast，自由文本带「远端界面：」前缀。
 - **`allow=popups` 的边界**：`popups` 是登录 `about:blank` 骨架与「新标签打开」的必需项，但它同时让 frame 获得**原生开窗**能力——远端页面自己的 `a[target=_blank]`（或 `window.open` 走原生分支）可以打开任意 URL，**完全不经过**桥与 `externalUrlOf`。所以 URL 白名单是 **UX / 一致性护栏，不是对远端页面的隔离边界**；真正的边界是「远端页面本身可信」——它是用户自己连的那台主机的 DSH，本来就能渲染整窗、经同一通道切换/断开主机。桥要挡的是**意外**（前端在 frame 里开空白嵌套页、复制静默失败），不是防住这台主机。
 - **剪贴板**：写入**只在顶层文档发生**；桥从不代读剪贴板（不碰 `readText`/`read`），也没有把任意页面文本暴露给远端页面的路径。两处如实说明：frame 的 `allow` 仍带基线就有的 `clipboard-read`（桥不代读，页面能否原生 `readText` 取决于浏览器权限与焦点）；`clipboard-write` 不校验 `userActivation`，只要本地页聚焦，远端页即可**无手势**覆写剪贴板——这是桥主动授予的能力（frame 之前没有），依据同样是「远端页=用户自己的 DSH」。
-- **登录弹窗**：iframe 现在声明 `popups`，账号登录的 `window.open('about:blank')` 骨架仍交给浏览器（桥只接管有 URL 的 http(s) 目标），所以空白弹窗能开、后续导航由页面自己完成；OAuth 回调能否走通仍取决于远端页面自己的流程，插件不承诺。
+- **登录弹窗**：iframe 现在声明 `popups`，账号登录的 `window.open('about:blank')` 骨架仍交给浏览器（桥只接管有 URL 的 http(s) 目标），所以空白弹窗能开、后续导航由页面自己完成；OAuth 回调能否走通仍取决于远端页面自己的流程，插件不承诺。桌面壳统一拒绝所有新窗口，只把允许的 http(s) URL 通知插件；`about:blank` 登录骨架依赖壳自身后续能力，不在本插件新增范围内。
 - **语音输入**：`allow` 补上 `microphone`；麦克风授权仍由远端页面自己请求、由用户在该站点上授权，插件不代授权、也无法把授权结果搬到顶层。
 - **提示（notify）**：已知 `code`（目前 `clipboard-failed`）映射到本页文案；**自由文本一律带「远端界面：」来源前缀**，让它不可能读起来像本地 chrome 的提示——信任前提仍是「远端页面可信」，前缀只是避免伪装成本地界面。
 - **存储分区与远端界面状态持久化**：远端页面与本地页面同源，偏好类配置（快捷键、终端偏好、会话宽度、工作区排序、上次会话）默认会互相覆盖；而且 DSH 的 `localStorage` 以 origin 隔离，隧道端口与本地 `dsh web` 端口变化都会让偏好丢失。现在 Host 半端新增 `src/ui-state.ts`：在 DSH 状态存储域里按主机保存一份受限的 `dsh.*` / `dsh-*` `localStorage` 快照（上限 128 项、单值 8000 字符、总计 300000 字符），并做作用域隔离（主机 id + 地址/端口/用户名 + launch profile 或 attach 目标）。删除主机时快照一并清理。
@@ -163,7 +165,7 @@
   - **稳定隧道端口**：`HostEntry.localPort` 记住每台主机首次连接时选到的 Windows 回环端口（用户也可在高级选项填写 `localPort`）；重连、window 重启与本地 DSH 重启优先复用，`EADDRINUSE` 时回退到 OS 自动端口并记住新端口。这同时让桌面 webview 的 origin 跨重启保持稳定（即使 partition 被重建）。隧道修复（`repairTunnel`）为了先建新 listener 再关旧的，临时端口仍会变化并 bump `viewRev`，但快照与载体重载保证状态不丢，下一次完整连接回到记住的 `localPort`。
   - **边界**：只保存 `dsh.*` / `dsh-*` 字符串偏好，不保存 `sessionStorage`、cookie、IndexedDB 或其他 origin 数据；DSH 前端唯一的 IndexedDB (`dsh.device-hub`) 属于远端设备配对/凭据，不是布局或会话偏好，不复制到 Host 快照。页面若在注入前缓存了原始 `Storage` 引用（或走 `Storage.prototype`），仍可绕过包装——这是**数据卫生**，不是安全边界；`storage` 事件只在注入之后注册的监听器上被过滤。
 - **信任边界**：所有来自 carrier 的 intent 都先过 `sanitizeGuestIntent`：只放行 `download-file` / `open-external` / `clipboard-write` / `notify` / `add` / `manage` / `disconnect` / 切换目标；下载的目标主机被**强制覆盖**成该 carrier 自己的 hostId（guest 自带的 `hostId` 不会生效）；断开只接受该 carrier 自己的 hostId，其他值直接拒绝；切换目标只接受 `local` 与本 carrier 的主机。宿主推给 guest 的主机条也只投影这两项，所以远端页面既看不到、也断不了其他主机。跨主机切换要从远端页面点「本地」再选（这是刻意的信任收窄；本地页面自己的主机条不受影响）。这条收口与 §7 的信任说明一致。
-- **桌面载体**：guest 有自己的分区，但 `<webview>` 的 `window-open` 处理在 DSH 桌面主进程里（`shell.openExternal` 也只有那边能调），插件客户端半端装不上 `setWindowOpenHandler`。桌面路径因此复用同一条桥：guest 里的链接/`window.open` 经队列回到本地页面，由该页面打开。**边界**：桌面壳若不让渲染进程开新窗口，链接就只是被丢掉（`noopener` 让返回值无法区分「打开了」和「被拦了」，桥不猜）；这一路的需求侧修复是 DSH 桌面桥暴露一个 `openExternal(url)`，属于后续工作，本 PR 没有假装覆盖。
+- **桌面载体**：guest 有自己的分区，`<webview>` 的 `window-open` 在 DSH 桌面主进程统一拒绝；主进程只对通过 `allowedNavigation`（http/https、无凭据、非本机 DSH origin）的新窗口请求发 `browserOpenRequested`，preload 通过 `dshDesktop.browser.onOpenRequested(lease, listener)` 交给插件（按当前 lease 订阅，窗口释放/重载时退订）。宿主对 URL 再走 `externalUrlOf` → 本地 `win.open`，因此桌面端的 `target=_blank`、`window.open` 与修饰键新窗口都能到 Windows 默认浏览器；被壳或 `externalUrlOf` 拒绝、或本地浏览器不可用时弹可见提示。若桌面壳没有该桥或订阅失败，则仍靠 guest 的捕获/`window.open` 补丁，并保留旧的「被丢时无法判定」降级。通知走 Host 端 API，不依赖桌面桥。
 - **不在本仓库**：前端 bundle 里的 `writeClipboard`（reject 后不回退、失败不提示）与 `openExternalLink`（在 frame 内自开侧栏/`window.open`）无法在插件里改。桥在**调用点**上等效修好了它们：`writeText` 现在总是成功或可见失败，外链总是在顶层打开；但前端自己仍可能选择「侧栏 browser」分支（那是 DSH 的设置），那个嵌套页面不是本插件能改的。
 
 ### 4.9 AI 工具（本地 LLM 会话使用主机）
@@ -387,14 +389,16 @@ stop-remote(id)（同一条 SSH 会话，同步执行；期间 /state = connecti
   只出现在首次导航的 `url` / `webUrl` 里。
 - 诊断导出统一脱敏（token / 密码 / 私钥 / 家目录）；桌面 guest 自己管理 cookie、下载与权限，插件不读取 guest 内容，
   只注入主机条与推送状态。
-- 能力桥的授权面与它的能力一样窄：跨进/跨出 frame 的只有「用户点的那个 http(s) 链接」「要写进剪贴板的文本」「一条提示」。
+- 能力桥的授权面与它的能力一样窄：跨进/跨出 frame/guest 的只有「用户点的那个 http(s) 链接」「要写进剪贴板的文本」「一条提示或一条系统通知文案」。
   链接先经 `externalUrlOf` 收窄（http/https、必须有主机、不带凭据、≤8KB），再交给浏览器；顶层 `window.open` 用
   `noopener,noreferrer`（打开的站点既拿不到 `window.opener`，Referer 也不含本页 URL），因此无法从返回值判断弹窗是否被拦，
-  桥不重试、不换通道，也不对被拦弹窗报错。桥**不提供读剪贴板**，也不把本地
+  浏览器载体不重试、不换通道；桌面载体另行订阅壳放行的 `onOpenRequested` 并在自己可判定的拒绝/不可用上弹可见提示。
+  通知文案经 `normalizeNotification` 限长、去控制字符，`tag` 只保留安全字符；PowerShell 从环境变量读取并 XML 转义，
+  不拼进命令、不写日志。桥**不提供读剪贴板**，也不把本地
   页面的任何状态交给 frame。intent 在收口处另有白名单与 hostId 覆盖：来自 carrier 的下载/断开只能作用于该
   carrier 自己的主机，切换目标只接受 `local` 或自身主机（§4.8），未知 action 一律丢弃。**这些护栏不是对远端页面
-  的隔离边界**：frame 的 `allow=popups` 让远端页面自己的 `a[target=_blank]` 可以原生开任意 URL，绕开桥与
-  `externalUrlOf`；`clipboard-write` 也不校验手势，远端页可以在本地页聚焦时静默覆写剪贴板；同源 frame 本来就能
+  的隔离边界**：浏览器 frame 的 `allow=popups` 让远端页面自己的 `a[target=_blank]` 可以原生开任意 URL，绕开桥与
+  `externalUrlOf`（桌面端则由壳的 `allowedNavigation` 挡住）；`clipboard-write` 也不校验手势，远端页可以在本地页聚焦时静默覆写剪贴板；同源 frame 本来就能
   直接访问父文档。它们都建立在「frame 里的页面 = 用户自己连的那台远端 DSH」这一信任前提上，intent 收口只是让这条
   通道的行为收敛到「对自己的主机」，不宣称把远端页关进沙箱。`localStorage` 分区（`configurable:false`，页面不能
   `delete` 后回落到共享存储）是数据卫生（防止偏好互相覆盖），不是同源隔离的安全边界。

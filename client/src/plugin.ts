@@ -83,6 +83,10 @@ function apply(ctx: PluginCtx) {
   // The window's only host control is the switcher row in the owning page's sidebar: local plus every host.
   // It is the plugin's only host entry, and the ticker is a safety net for a shell that re-rendered the sidebar away.
   ctx.effect(() => {
+    switcher.notice = (text) => {
+      toolStore.requestNotice({ tone: 'error', text })
+    }
+    switcher.translate = (key) => t(key as DictKey)
     switcher.labelsOf = () => ({
       local: t('switcherLocal'),
       addHost: t('switcherAddHost'),
@@ -96,6 +100,8 @@ function apply(ctx: PluginCtx) {
       if (typeof clearInterval === 'function') clearInterval(timer)
       switcher.dispatch = null
       switcher.labelsOf = null
+      switcher.notice = null
+      switcher.translate = null
       const win = localWindow()
       if (win !== null && win.__drgHostRow && typeof win.__drgHostRow.destroy === 'function') win.__drgHostRow.destroy()
       closeOverlay().catch(() => {})
@@ -115,8 +121,8 @@ function apply(ctx: PluginCtx) {
       const { hostId, kind, path, name } = intent
       toolStore.requestDownload({ hostId, kind, path, name })
     } else if (action === 'open-external') {
-      // A refused URL is the only provable failure: `noopener,noreferrer` makes a successful open return null too.
-      if (openExternalUrl(intent.url) === 'blocked') {
+      // `noopener,noreferrer` makes a successful open return null too, so only the local helper can tell refusal/unavailable.
+      if (openExternalUrl(intent.url) !== 'opened') {
         toolStore.requestNotice({ tone: 'error', text: t('externalLinkBlocked') })
       }
     } else if (action === 'clipboard-write') {
@@ -127,6 +133,19 @@ function apply(ctx: PluginCtx) {
         () => ({ ok: false }),
       )
     } else if (action === 'notify') {
+      // Remote pages use the Web Notification API; the Windows carrier delivers a real system toast instead.
+      if (intent.system === true) {
+        if (intent.granted === true) {
+          return api.notificationSupported().then((granted) => ({ ok: granted, delivered: false, granted }))
+        }
+        const title = typeof intent.title === 'string' ? intent.title : ''
+        const body = typeof intent.body === 'string' ? intent.body : ''
+        const tag = typeof intent.tag === 'string' ? intent.tag : ''
+        return api.sendNotification({ title, body, tag }).then(
+          (delivered) => ({ ok: delivered, delivered, reason: delivered ? undefined : 'unsupported' }),
+          () => ({ ok: false, delivered: false, reason: 'unavailable' }),
+        )
+      }
       // Known codes map here; free text keeps its origin tag, so a remote notice never reads as local chrome.
       const code = typeof intent.code === 'string' ? intent.code : ''
       let message = ''

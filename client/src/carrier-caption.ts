@@ -44,10 +44,84 @@ function setCaptionMenuStart(collapsed: unknown, start?: unknown): boolean {
 }
 /** The band belongs to its owner: the collapsed rail's new-session control sits at 48px, where the menubar starts. */
 // `collapsed === null` means "this document has not told us yet", so the state is forgotten, never carried over.
-function applyGuestSidebar(entry: MaybeCarrier, collapsed: unknown, start?: unknown) {
+function safeDragGaps(value: unknown): DragGap[] | null {
+  if (!Array.isArray(value)) return null
+  const gaps: DragGap[] = []
+  for (const item of value.slice(0, 24)) {
+    if (!item || typeof item !== 'object') continue
+    const left = Number((item as { left?: unknown }).left)
+    const right = Number((item as { right?: unknown }).right)
+    if (!Number.isFinite(left) || !Number.isFinite(right) || left < 0 || right > 8000 || right - left < 8) continue
+    gaps.push({ left: Math.round(left), right: Math.round(right) })
+  }
+  gaps.sort((a, b) => a.left - b.left)
+  return gaps
+}
+/** The native drag strips over the caption band: one per guest-reported gap, never over its controls. */
+function layoutGuestGrips(entry: MaybeCarrier) {
+  if (
+    entry === null ||
+    entry === undefined ||
+    entry.kind !== 'desktop' ||
+    entry.grip === null ||
+    entry.grip === undefined
+  )
+    return
+  const captionHeight =
+    entry.caption && Number.isFinite(entry.caption.height) ? entry.caption.height : CAPTION_FALLBACK_HEIGHT
+  const base = entry.grip
+  const gaps = Array.isArray(entry.dragGaps) ? entry.dragGaps : null
+  const strips: { left: number; right: number }[] = []
+  if (gaps !== null) {
+    for (const gap of gaps) strips.push(gap)
+  } else {
+    const knownLeft =
+      typeof entry.headerLeft === 'number' && Number.isFinite(entry.headerLeft) ? Math.round(entry.headerLeft) : null
+    const left = CAPTION_GRIP_LEFT
+    // Without gap reports the strip still stops before a known conversation header, so its controls stay clickable.
+    if (knownLeft === null || knownLeft > left) strips.push({ left, right: knownLeft === null ? 0 : knownLeft })
+  }
+  if (!entry.grips) entry.grips = [base]
+  while (entry.grips.length - 1 < strips.length - 1) {
+    const strip = base.cloneNode(false) as HTMLElement
+    strip.removeAttribute('data-testid')
+    strip.setAttribute('data-drg-grip-extra', '')
+    base.parentNode && base.parentNode.insertBefore(strip, base.nextSibling)
+    entry.grips.push(strip)
+  }
+  for (let index = 0; index < entry.grips.length; index += 1) {
+    const strip = entry.grips[index]
+    const gap = strips[index]
+    if (!gap || entry.captionApplied !== true) {
+      strip.style.display = 'none'
+      continue
+    }
+    strip.style.display = ''
+    strip.style.left = gap.left + 'px'
+    strip.style.top = '0px'
+    strip.style.height = captionHeight + 'px'
+    strip.style.width = gap.right > gap.left ? gap.right - gap.left + 'px' : 'auto'
+    strip.style.right = gap.right > gap.left ? 'auto' : '0px'
+  }
+  // Extra strips beyond the current count stay hidden until a later report needs them.
+  for (let rest = strips.length; rest < entry.grips.length; rest += 1) {
+    if (entry.grips[rest] !== base) entry.grips[rest].style.display = 'none'
+  }
+}
+function applyGuestSidebar(
+  entry: MaybeCarrier,
+  collapsed: unknown,
+  start?: unknown,
+  headerLeft?: unknown,
+  dragGaps?: unknown,
+) {
   if (entry === null || entry === undefined) return
   entry.sidebarCollapsed = collapsed === true ? true : collapsed === false ? false : null
   entry.sidebarStart = typeof start === 'string' ? start : ''
+  entry.headerLeft =
+    typeof headerLeft === 'number' && Number.isFinite(headerLeft) && headerLeft >= 0 ? Math.round(headerLeft) : null
+  entry.dragGaps = safeDragGaps(dragGaps)
+  layoutGuestGrips(entry)
   if (carrierPool.current !== entry.hostId || entry.captionApplied !== true) return
   setCaptionMenuStart(entry.sidebarCollapsed === true, entry.sidebarStart)
 }
@@ -78,17 +152,85 @@ function mountSidebarMirror(win: Window): unknown {
         return ''
       }
     }
-    var current = function () {
-      return { collapsed: read(), start: readStart() }
+    /** The conversation header owns the left edge of the centered column; the drag strip stops there. */
+    var readHeaderLeft = function () {
+      try {
+        var header = doc.querySelector('header[data-window-drag]')
+        if (!header || typeof header.getBoundingClientRect !== 'function') return null
+        var rect = header.getBoundingClientRect()
+        return rect && typeof rect.left === 'number' && isFinite(rect.left) ? Math.round(rect.left) : null
+      } catch (_error) {
+        return null
+      }
     }
-    var last: { collapsed: boolean; start: string } | null = null
+    var readBandHeight = function () {
+      try {
+        if (typeof win.getComputedStyle === 'function') {
+          var raw = win.getComputedStyle(doc.documentElement).getPropertyValue('--dsh-windows-titlebar-height')
+          var parsed = parseFloat(String(raw))
+          if (isFinite(parsed) && parsed > 0 && parsed <= 200) return parsed
+        }
+      } catch (_error) {
+        // swallow-ok: fall through to DSH's 40px caption
+      }
+      return 40
+    }
+    /** Rectangles of the top band where no guest control sits: the host puts native window-drag strips there. */
+    var readDragGaps = function () {
+      try {
+        if (typeof doc.elementFromPoint !== 'function' || typeof win.innerWidth !== 'number' || win.innerWidth <= 0)
+          return null
+        var leftEdge = 84
+        var rightEdge = Math.max(leftEdge, Math.floor(win.innerWidth) - 140)
+        var y = Math.max(2, Math.min(readBandHeight() - 2, Math.floor(readBandHeight() / 2)))
+        var gaps = []
+        var start = null
+        var step = 4
+        var selector =
+          'button,a,input,textarea,select,summary,label,[role="button"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="switch"],[contenteditable="true"],[tabindex]'
+        for (var x = leftEdge; x < rightEdge; x += step) {
+          var el = doc.elementFromPoint(Math.min(rightEdge - 1, x + step / 2), y)
+          var blocked =
+            el !== null && el !== undefined && typeof el.closest === 'function' && el.closest(selector) !== null
+          if (!blocked) {
+            if (start === null) start = x
+          } else if (start !== null) {
+            if (x - start >= 24) gaps.push({ left: start, right: x })
+            start = null
+          }
+        }
+        if (start !== null && rightEdge - start >= 24) gaps.push({ left: start, right: rightEdge })
+        return gaps
+      } catch (_error) {
+        return null
+      }
+    }
+    var current = function (): GuestSidebarReport {
+      var state: GuestSidebarReport = { collapsed: read(), start: readStart() }
+      var headerLeft = readHeaderLeft()
+      if (headerLeft !== null) state.headerLeft = headerLeft
+      var gaps = readDragGaps()
+      if (gaps !== null) state.dragGaps = gaps
+      return state
+    }
+    var last: GuestSidebarReport | null = null
     var report = function () {
       var state = current()
-      if (last !== null && state.collapsed === last.collapsed && state.start === last.start) return
+      if (
+        last !== null &&
+        state.collapsed === last.collapsed &&
+        state.start === last.start &&
+        state.headerLeft === last.headerLeft &&
+        JSON.stringify(state.dragGaps) === JSON.stringify(last.dragGaps)
+      )
+        return
       last = state
       var queue = win.__drgBridgeQueue
       if (!queue || typeof queue.push !== 'function') queue = []
-      queue.push({ action: 'caption-sidebar', collapsed: state.collapsed, start: state.start })
+      var intent: GuestIntentLike = { action: 'caption-sidebar', collapsed: state.collapsed, start: state.start }
+      if (state.headerLeft !== undefined) intent.headerLeft = state.headerLeft
+      if (state.dragGaps !== undefined) intent.dragGaps = state.dragGaps
+      queue.push(intent)
       win.__drgBridgeQueue = queue
     }
     if (typeof win.MutationObserver === 'function') {
@@ -98,6 +240,18 @@ function mountSidebarMirror(win: Window): unknown {
         subtree: true,
       })
     }
+    if (typeof win.addEventListener === 'function') win.addEventListener('resize', report)
+    var ResizeObserverCtor = win.ResizeObserver
+    if (typeof ResizeObserverCtor === 'function') {
+      try {
+        new ResizeObserverCtor(report).observe(doc.documentElement)
+        var headerNode = doc.querySelector('header[data-window-drag]')
+        if (headerNode) new ResizeObserverCtor(report).observe(headerNode)
+      } catch (_error) {
+        // swallow-ok: the resize listener and intent poll still refresh the strip geometry
+      }
+    }
+    if (typeof win.setTimeout === 'function') win.setTimeout(report, 300)
     report()
     return current()
   } catch (_error) {
@@ -105,6 +259,44 @@ function mountSidebarMirror(win: Window): unknown {
   }
 }
 const SIDEBAR_MIRROR_SCRIPT = '(' + mountSidebarMirror.toString() + ')(window)'
+/** Guest layout for a Windows caption window: lift the conversation header into the caption row. */
+// The sidebar stays below the band, like the native DSH Windows window; only the conversation header is
+// compacted into one row and moved up over the frame's titlebar padding. Fullscreen keeps DSH's own layout.
+const GUEST_TOPBAR_STYLE_ID = 'drg-guest-topbar'
+const GUEST_TOPBAR_CSS = [
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]){',
+  'position:relative!important;z-index:2!important;',
+  'box-sizing:border-box!important;',
+  'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
+  'height:var(--dsh-windows-titlebar-height)!important;',
+  'min-height:0!important;',
+  'padding:0 148px 0 20px!important;',
+  'display:flex!important;align-items:center!important;gap:16px!important;',
+  'background:var(--dsw-alias-bg-base)!important;',
+  'border-bottom:0.5px solid var(--dsw-alias-border-l3)!important;',
+  'overflow:hidden!important;',
+  '}',
+  // The center column clips its rounded box and starts below the frame titlebar padding: let the lifted
+  // header paint and receive clicks above that band without moving the sidebar below it.
+  'html[data-windows-titlebar]:not([data-fullscreen]) [class*="_centerCol"]:has(header[data-window-drag]){overflow:visible!important;}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>[data-conversation-header-leading]{',
+  'flex:none!important;margin:0!important;',
+  '}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>div:not([data-conversation-header-leading]):not(:has(>[data-conversation-tabs])){',
+  'flex:1 1 auto!important;min-width:0!important;min-height:0!important;margin:0!important;',
+  'padding-inline-start:0!important;display:flex!important;align-items:center!important;gap:10px!important;',
+  '}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>div:has(>[data-conversation-tabs]){',
+  'flex:0 1 auto!important;width:auto!important;max-width:60%!important;min-width:0!important;margin:0!important;padding:0!important;',
+  'align-items:center!important;flex-wrap:nowrap!important;',
+  '}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs]{',
+  'flex-wrap:nowrap!important;min-height:0!important;align-items:center!important;gap:20px!important;',
+  '}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs] button{',
+  'white-space:nowrap!important;',
+  '}',
+].join('')
 /** One round trip that takes the guest's intents and clears them: two calls let one queued between them be wiped. */
 // A wiped rail report never comes back, because the guest already recorded that state as reported.
 const TAKE_INTENTS_SCRIPT = '(function(){var q=window.__drgBridgeQueue||[];window.__drgBridgeQueue=[];return q})()'
@@ -113,7 +305,13 @@ async function installSidebarMirror(entry: MaybeCarrier): Promise<boolean> {
   const state = await runGuestScript<GuestSidebarReport | null>(entry, SIDEBAR_MIRROR_SCRIPT, null)
   if (state === null || typeof state !== 'object' || Array.isArray(state)) return false
   if (typeof state.collapsed !== 'boolean') return false
-  applyGuestSidebar(entry, state.collapsed, typeof state.start === 'string' ? state.start : '')
+  applyGuestSidebar(
+    entry,
+    state.collapsed,
+    typeof state.start === 'string' ? state.start : '',
+    state.headerLeft,
+    state.dragGaps,
+  )
   return true
 }
 /** Teach the guest the desktop layout: titlebar marker, band height, and fullscreen, which drops the band insets. */
@@ -127,7 +325,7 @@ async function applyGuestCaption(entry: MaybeCarrier): Promise<boolean> {
     fullscreen = false
   }
   const source =
-    '(function(){var root=document.documentElement;if(!root)return "no-document";' +
+    '(function(){var doc=document;var root=doc.documentElement;if(!root)return "no-document";' +
     'root.setAttribute("' +
     CAPTION_MARKER +
     '","");' +
@@ -137,6 +335,13 @@ async function applyGuestCaption(entry: MaybeCarrier): Promise<boolean> {
     'root.toggleAttribute("data-fullscreen",' +
     (fullscreen === true ? 'true' : 'false') +
     ');' +
+    'var style=doc.getElementById("' +
+    GUEST_TOPBAR_STYLE_ID +
+    '");if(!style){style=doc.createElement("style");style.id="' +
+    GUEST_TOPBAR_STYLE_ID +
+    '";style.textContent=' +
+    JSON.stringify(GUEST_TOPBAR_CSS) +
+    ';(doc.head||root).appendChild(style);}' +
     'return "ok"})()'
   return (await runGuestScript(entry, source, '')) === 'ok'
 }
@@ -160,7 +365,7 @@ function syncCarrierCaption(entry: MaybeCarrier, applied: unknown) {
   if (caption === null || caption === undefined) return
   entry.captionApplied = applied === true
   entry.root.style.top = entry.captionApplied ? '0px' : caption.height + 'px'
-  if (entry.grip !== null && entry.grip !== undefined) entry.grip.style.display = entry.captionApplied ? '' : 'none'
+  layoutGuestGrips(entry)
   if (carrierPool.current === entry.hostId) ownCaptionBand(entry, entry.captionApplied === true)
 }
 function setCaptionLive(live: unknown) {

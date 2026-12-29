@@ -53,6 +53,9 @@ async function startApi(service, options = {}) {
     service,
     logger: { warn() {}, error() {} },
     diagnostics: options.diagnostics,
+    notify: options.notify,
+    notificationsSupported: options.notificationsSupported,
+    now: options.now,
   })
   server = http.createServer(api.handler)
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -478,7 +481,7 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // The contract version moves with the contract (docs/api.md): v2.16 adds localPort and UI-state persistence.
+  // The contract version moves with the contract (docs/api.md): v2.16 adds localPort, UI-state persistence, and notifications.
   assert.equal(result.json.apiVersion, '2.16')
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
@@ -799,6 +802,84 @@ test('POST /hosts/:id/orphans lists candidates and POST /orphans/cleanup termina
     assert.deepEqual(cleaned.json.failed, [{ pid: 4242, reason: 'not-candidate' }])
     assert.deepEqual(cleaned.json.candidates, [])
     assert.deepEqual(stopped, [{ pid: 777, expectedStartTime: '10000' }])
+  } finally {
+    await api.close()
+    await service.shutdown()
+  }
+})
+test('the notification route probes, validates and delivers Windows toasts exactly once per duplicate window', async () => {
+  let supported = true
+  let clock = 1000
+  const sent = []
+  let outcome = { delivered: true }
+  const { service } = await makeTestService()
+  const api = await startApi(service, {
+    notificationsSupported: () => supported,
+    now: () => clock,
+    notify: async (input) => {
+      sent.push(input)
+      return outcome
+    },
+  })
+  try {
+    const probe = await post(api.base, '/notifications', { probe: true })
+    assert.equal(probe.status, 200)
+    assert.deepEqual(probe.json, { ok: true, delivered: false, granted: true })
+    assert.equal(sent.length, 0, 'a probe never shows a toast')
+    supported = false
+    const unsupportedProbe = await post(api.base, '/notifications', { probe: true })
+    assert.equal(unsupportedProbe.json.granted, false)
+    const unsupported = await post(api.base, '/notifications', { title: 'Still denied' })
+    assert.equal(unsupported.status, 200)
+    assert.deepEqual(
+      { delivered: unsupported.json.delivered, reason: unsupported.json.reason },
+      { delivered: false, reason: 'unsupported' },
+    )
+    assert.equal(sent.length, 0)
+    supported = true
+    const empty = await post(api.base, '/notifications', { title: ' \n\t ', body: '   ' })
+    assert.equal(empty.status, 400)
+    assert.equal(empty.json.ok, false)
+    assert.equal(empty.json.error.code, 'invalid-input')
+    assert.equal(sent.length, 0, 'an empty notification is refused before delivery')
+    const first = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+    })
+    assert.equal(first.status, 200)
+    assert.deepEqual(first.json, { ok: true, delivered: true, deduped: false })
+    assert.deepEqual(sent, [{ title: 'Build finished', body: 'All tests passed', tag: 'build' }])
+    clock = 2400
+    const duplicate = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+    })
+    assert.equal(duplicate.json.delivered, true)
+    assert.equal(duplicate.json.deduped, true)
+    assert.equal(sent.length, 1, 'the same notification in the same window is suppressed')
+    clock = 2501
+    const later = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+    })
+    assert.equal(later.json.deduped, false)
+    assert.equal(sent.length, 2, 'after the window the same copy is delivered again')
+    outcome = { delivered: false, reason: 'failed' }
+    clock = 9000
+    const failed = await post(api.base, '/notifications', { title: 'Failed toast', tag: 'build' })
+    assert.deepEqual(
+      { delivered: failed.json.delivered, reason: failed.json.reason },
+      { delivered: false, reason: 'failed' },
+    )
+    assert.equal(sent.length, 3)
+    outcome = { delivered: true }
+    const retried = await post(api.base, '/notifications', { title: 'Failed toast', tag: 'build' })
+    assert.equal(retried.json.delivered, true)
+    assert.equal(retried.json.deduped, false, 'a failed delivery is never treated as a duplicate')
+    assert.equal(sent.length, 4)
   } finally {
     await api.close()
     await service.shutdown()

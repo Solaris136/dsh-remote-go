@@ -369,6 +369,14 @@ interface CarrierEntry {
   uiStateSavePromise?: Promise<unknown> | null
   uiStateRestoring?: boolean
   uiStateReloads?: number
+  /** Left edge of the guest's conversation header: where the native drag strip must stop. */
+  headerLeft?: number | null
+  /** Safe top-band intervals reported by the guest; null keeps the legacy full-width strip. */
+  dragGaps?: DragGap[] | null
+  /** All drag strips laid over the caption band; [0] is the original grip, later ones cover header gaps. */
+  grips?: HTMLElement[]
+  /** Removes the desktop shell's window-open listener for this guest lease. */
+  windowOpenOff?: (() => void) | null
   /** Browser frame only. */
   frame?: HTMLIFrameElement
   errorLayer?: CarrierErrorLayer
@@ -424,6 +432,13 @@ interface GuestIntentLike {
   target?: unknown
   collapsed?: unknown
   start?: unknown
+  tag?: unknown
+  title?: unknown
+  body?: unknown
+  system?: unknown
+  granted?: unknown
+  headerLeft?: unknown
+  dragGaps?: unknown
 }
 /** What `sanitizeGuestIntent` lets through, after the allow-list and the host override. */
 interface SafeGuestIntent {
@@ -438,9 +453,24 @@ interface SafeGuestIntent {
   tone?: unknown
   url?: unknown
   code?: unknown
+  tag?: string
+  title?: string
+  body?: string
+  system?: boolean
+  granted?: boolean
 }
-/** The rail report a guest queues: `{ collapsed, start }` from `mountSidebarMirror`. */
-type GuestSidebarReport = { collapsed: unknown; start?: unknown }
+/** One safe interval along the caption band for a native window-drag strip. */
+interface DragGap {
+  left: number
+  right: number
+}
+/** The rail report a guest queues: `{ collapsed, start }` from `mountSidebarMirror`, plus layout geometry. */
+type GuestSidebarReport = {
+  collapsed: unknown
+  start?: unknown
+  headerLeft?: number | null
+  dragGaps?: DragGap[] | null
+}
 
 // ---- the host switcher row ------------------------------------------------------------------
 
@@ -462,6 +492,10 @@ interface SwitcherState {
   labels: SwitcherLabels
   dispatch: SwitcherDispatch | null
   labelsOf: (() => SwitcherLabels) | null
+  /** Localized user notice hook installed by apply; carrier events use it for blocked link feedback. */
+  notice?: ((text: string) => void) | null
+  /** Localized dictionary lookup installed by apply for carrier-level feedback copy. */
+  translate?: ((key: string) => string) | null
   installed: boolean
 }
 /** `updateSwitcher`'s patch: any subset, validated member by member. */
@@ -620,7 +654,7 @@ interface OverlayActionDeps {
 }
 // A host as an action receives it: `HostView` is assignable and the rest is read defensively as `Partial<HostView>`.
 type HostLike = Partial<HostView> & { id: string }
-type GuestReceipt = { id?: unknown; ok?: unknown; reason?: unknown }
+type GuestReceipt = { id?: unknown; ok?: unknown; reason?: unknown; delivered?: unknown; granted?: unknown }
 /** A guest click/contextmenu event: same as the DOM's, with the target the scripts walk. */
 interface GuestMouseEvent extends MouseEvent {
   target: EventTarget & Element

@@ -677,6 +677,7 @@ async function framedCarrier(options = {}) {
   const local = loadClientPlugin({
     document: doc,
     URL,
+    fetch: options.fetch,
     open:
       options.open === undefined
         ? (...args) => {
@@ -3755,4 +3756,698 @@ test('desktop guest hydration restores width, sort and session after a partition
   assert.equal(read['dsh.layout.widths'], snapshot['dsh.layout.widths'])
   assert.equal(read.token, undefined)
   assert.deepEqual(JSON.parse(JSON.stringify(T.uiStateEntriesOf({ ...snapshot, token: 'bad' }))), snapshot)
+})
+
+test('the desktop caption lifts the conversation header into the top band without clipping it', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, () => 'ok')
+    fire(view, 'dom-ready')
+    await settle()
+    const topbar = calls.find((code) => code.includes('drg-guest-topbar'))
+    assert.ok(topbar, 'the guest layout script must be injected')
+    for (const rule of [
+      'header[data-window-drag]:has([data-conversation-header-leading])',
+      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
+      'height:var(--dsh-windows-titlebar-height)!important;',
+      'position:relative!important;z-index:2!important;',
+      'padding:0 148px 0 20px!important;',
+      '[class*=',
+      '_centerCol',
+      'overflow:visible!important;',
+    ]) {
+      assert.ok(topbar.includes(rule), 'missing topbar rule: ' + rule)
+    }
+    assert.ok(
+      topbar.includes('root.toggleAttribute("data-fullscreen",false)'),
+      'fullscreen toggles the guest layout marker',
+    )
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the guest mirror reports header geometry and the native grips only cover guest-free gaps', async () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const script = local.carrier.sidebarMirror()
+  const observed = []
+  let resizeCallback = null
+  class FakeResizeObserver {
+    constructor(callback) {
+      resizeCallback = callback
+    }
+    observe(node) {
+      observed.push(node)
+    }
+    disconnect() {}
+  }
+  class FakeObserver {
+    constructor(callback) {
+      this.callback = callback
+    }
+    observe() {}
+    disconnect() {}
+  }
+  let headerLeft = 296
+  const header = {
+    getBoundingClientRect: () => ({
+      left: headerLeft,
+      top: 0,
+      right: headerLeft + 1000,
+      bottom: 40,
+      width: 1000,
+      height: 40,
+    }),
+  }
+  const blocked = {
+    closest: (selector) => (selector.includes('button') ? blocked : null),
+  }
+  const documentElement = { getAttribute: () => 'false' }
+  const guestWindow = {
+    document: {
+      documentElement,
+      querySelector: (selector) => (selector === 'header[data-window-drag]' ? header : null),
+      elementFromPoint: (x) => (x >= 400 && x < 600 ? blocked : null),
+    },
+    innerWidth: 1440,
+    MutationObserver: FakeObserver,
+    ResizeObserver: FakeResizeObserver,
+    addEventListener() {},
+    getComputedStyle: () => ({
+      getPropertyValue: (name) => {
+        if (name === '--dsh-windows-titlebar-height') return '40px'
+        if (name === '--dsh-windows-menu-start') return '48px'
+        return ''
+      },
+    }),
+  }
+  const installed = new Function('window', 'return ' + script)(guestWindow)
+  assert.equal(installed.collapsed, false)
+  assert.equal(installed.start, '48px')
+  assert.equal(installed.headerLeft, 296, 'the header left edge is measured, not hard-coded')
+  assert.deepEqual(installed.dragGaps, [
+    { left: 84, right: 400 },
+    { left: 600, right: 1300 },
+  ])
+  assert.deepEqual(guestWindow.__drgBridgeQueue, [
+    {
+      action: 'caption-sidebar',
+      collapsed: false,
+      start: '48px',
+      headerLeft: 296,
+      dragGaps: [
+        { left: 84, right: 400 },
+        { left: 600, right: 1300 },
+      ],
+    },
+  ])
+  assert.equal(observed.length, 2, 'both the document and the header are observed for layout changes')
+  assert.equal(typeof resizeCallback, 'function')
+  headerLeft = 320
+  resizeCallback()
+  assert.equal(guestWindow.__drgBridgeQueue.at(-1).headerLeft, 320, 'layout movement reports fresh geometry')
+})
+
+test('the desktop carrier lays native drag strips over reported gaps and stops before the header', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  const takeScript = local.carrier.intentsScript()
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const root = carrierRoot(doc)
+    const view = carrierView(root)
+    guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) {
+        return {
+          collapsed: false,
+          start: '48px',
+          headerLeft: 296,
+          dragGaps: [
+            { left: 84, right: 296 },
+            { left: 500, right: 700 },
+          ],
+        }
+      }
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code === takeScript) return []
+      return 'ok'
+    })
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    await settle(60)
+    const grips = root.children.filter((node) => node.className === 'drg-carrier-grip')
+    assert.equal(grips.length, 2, 'one base strip plus one extra for the second gap')
+    assert.equal(grips[0].style.left, '84px')
+    assert.equal(grips[0].style.width, '212px')
+    assert.equal(grips[0].style.height, '40px')
+    assert.equal(grips[0].attributes['data-drg-grip-extra'], undefined)
+    assert.equal(grips[1].attributes['data-drg-grip-extra'], '')
+    assert.equal(grips[1].attributes['data-testid'], undefined, 'extra strips are not the tested base grip')
+    assert.equal(grips[1].style.left, '500px')
+    assert.equal(grips[1].style.width, '200px')
+    assert.match(grips[1].style.cssText, /app-region:drag/)
+    assert.equal(grips[1].style.height, '40px')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('without gap reports the desktop grip falls back to the sidebar band before the known header', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  const takeScript = local.carrier.intentsScript()
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const root = carrierRoot(doc)
+    const view = carrierView(root)
+    guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) return { collapsed: false, start: '48px', headerLeft: 296 }
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code === takeScript) return []
+      return 'ok'
+    })
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    await settle(60)
+    const grip = root.children.find((node) => node.className === 'drg-carrier-grip')
+    assert.equal(grip.style.left, '84px')
+    assert.equal(grip.style.width, '212px', 'the strip stops at the conversation header left edge')
+    assert.equal(grip.style.right, 'auto')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the desktop shell routes web links refused as new windows to the Windows browser and ignores same-origin routes', async () => {
+  const doc = fakeDocument({ captionHeight: '40px' })
+  const opened = []
+  const released = []
+  const offs = []
+  let subscribed = null
+  const local = loadClientPlugin({
+    document: doc,
+    open: (...args) => opened.push(args),
+    desktop: {
+      protocolVersion: 1,
+      browser: {
+        acquire: async () => ({ lease: 'lease-1', partition: 'persist:test' }),
+        release: async (lease) => released.push(lease),
+        onOpenRequested: (lease, listener) => {
+          subscribed = { lease, listener }
+          return () => offs.push(lease)
+        },
+      },
+    },
+  })
+  const { face } = faceOf(local)
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    assert.ok(subscribed, 'the carrier must subscribe to lease-scoped open requests')
+    assert.equal(subscribed.lease, 'lease-1')
+    subscribed.listener('https://example.com/from-shell')
+    assert.deepEqual(opened.at(-1), ['https://example.com/from-shell', '_blank', 'noopener,noreferrer'])
+    subscribed.listener(CARRIER_URL)
+    assert.equal(opened.length, 1, 'a same-origin remote route stays inside the framed app')
+    assert.equal(face.toolStore.take(), null)
+    subscribed.listener('javascript:alert(1)')
+    assert.equal(opened.length, 1, 'unsafe URLs never reach the local browser')
+    assert.deepEqual(
+      { ...face.toolStore.take() },
+      { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+    )
+    await local.carrier.close()
+    assert.deepEqual(offs, ['lease-1'], 'closing the carrier unsubscribes its listener')
+    assert.deepEqual(released, ['lease-1'])
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('external link capture in the framed app covers race-free clicks while keeping login and same-origin popups native', async () => {
+  const { frameWindow, opened, frameNative, face } = await framedCarrier()
+  const external = clickLink(frameWindow, 'https://example.com/from-anchor')
+  assert.equal(external.prevented, true, 'the capture runs before the page handler')
+  assert.equal(external.stopped, true)
+  assert.deepEqual(opened.at(-1), ['https://example.com/from-anchor', '_blank', 'noopener,noreferrer'])
+  const before = opened.length
+  const credential = clickLink(frameWindow, 'https://user:secret@example.com/private')
+  assert.equal(credential.prevented, true, 'credential URLs are refused, not navigated in the remote frame')
+  assert.equal(opened.length, before, 'no credential URL reaches the local browser')
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+  // Same-origin relative and absolute popups stay in the framed document rather than opening the Windows browser.
+  const nativeCalls = frameNative.length
+  assert.equal(frameWindow.open('/sessions/current').native, true)
+  assert.equal(frameWindow.open('http://127.0.0.1:1/dsh-remote-go/remote/h_a/settings').native, true)
+  assert.equal(frameNative.length, nativeCalls + 2)
+  assert.equal(opened.length, before)
+  // about:blank remains the account login popup skeleton.
+  assert.equal(frameWindow.open('about:blank').native, true)
+})
+
+test('an unavailable local browser surfaces a visible notice instead of silently dropping an allowed link', async () => {
+  const { frameWindow, face } = await framedCarrier({ open: null })
+  frameWindow.__drgBridgeSink({ action: 'open-external', url: 'https://example.com/still-allowed' })
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+})
+
+test('the capability bridge replaces Web Notification, routes permission and delivery, and wraps service-worker notifications', async () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const factory = new Function('window', 'return ' + local.carrier.capabilities())
+  class FakeServiceWorkerRegistration {}
+  FakeServiceWorkerRegistration.prototype.showNotification = function () {}
+  const guestWindow = {
+    document: fakeFrameDocument(),
+    innerHeight: 800,
+    URL,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    location: { origin: 'http://127.0.0.1:2', href: 'http://127.0.0.1:2/' },
+    ServiceWorkerRegistration: FakeServiceWorkerRegistration,
+    open: () => null,
+  }
+  assert.equal(factory(guestWindow), 'installed')
+  assert.equal(guestWindow.Notification.permission, 'granted')
+  const first = new guestWindow.Notification('Build finished', { body: 'All tests passed', tag: 'build' })
+  assert.equal(first.title, 'Build finished')
+  assert.equal(first.body, 'All tests passed')
+  assert.equal(first.tag, 'build')
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'Build finished',
+    body: 'All tests passed',
+    tag: 'build',
+  })
+  const queued = guestWindow.__drgBridgeQueue.length
+  new guestWindow.Notification('', { body: '' })
+  assert.equal(guestWindow.__drgBridgeQueue.length, queued, 'an empty notification is not sent to the OS')
+  const pending = guestWindow.Notification.requestPermission()
+  const probe = guestWindow.__drgBridgeQueue.find((entry) => entry.granted === true)
+  assert.ok(probe && typeof probe.id === 'string', 'permission probes carry a reply id')
+  assert.equal(guestWindow.__drgCapabilityReply({ id: probe.id, ok: true, granted: true }), true)
+  assert.equal(await pending, 'granted')
+  const denied = guestWindow.Notification.requestPermission(() => {})
+  const probe2 = guestWindow.__drgBridgeQueue.filter((entry) => entry.granted === true).at(-1)
+  guestWindow.__drgCapabilityReply({ id: probe2.id, ok: true, granted: false })
+  assert.equal(await denied, 'denied')
+  await FakeServiceWorkerRegistration.prototype.showNotification('SW title', { body: 'SW body', tag: 'sw' })
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'SW title',
+    body: 'SW body',
+    tag: 'sw',
+  })
+})
+
+test('the browser carrier routes Notification permission and delivery through the Host API', async () => {
+  const calls = []
+  const { frameWindow, face } = await framedCarrier({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const body = JSON.parse(String(init && init.body))
+      if (body.probe === true) return okAnswer({ ok: true, granted: true })
+      return okAnswer({ ok: true, delivered: true })
+    },
+  })
+  const granted = await frameWindow.Notification.requestPermission()
+  assert.equal(granted, 'granted')
+  const notificationCalls = () => calls.filter((call) => call.url.endsWith('/notifications'))
+  assert.equal(notificationCalls().length, 1, 'permission probes use the local notification endpoint')
+  assert.deepEqual(JSON.parse(notificationCalls()[0].init.body), { probe: true })
+  new frameWindow.Notification('Task finished', { body: 'Ready to review', tag: 'task-done' })
+  await settle(30)
+  const sent = notificationCalls().map((call) => JSON.parse(call.init.body))
+  assert.deepEqual(sent.at(-1), { title: 'Task finished', body: 'Ready to review', tag: 'task-done' })
+  assert.equal(face.toolStore.take(), null, 'a successful system notification is not duplicated as an in-page notice')
+})
+
+test('a Host without Windows notification support denies permission and never shows a toast', async () => {
+  const calls = []
+  const { frameWindow } = await framedCarrier({
+    fetch: async (url, init) => {
+      const body = JSON.parse(String(init && init.body))
+      if (String(url).endsWith('/notifications')) calls.push(body)
+      if (body.probe === true) return okAnswer({ ok: true, granted: false })
+      return okAnswer({ ok: true, delivered: false, reason: 'unsupported' })
+    },
+  })
+  assert.equal(await frameWindow.Notification.requestPermission(), 'denied')
+  assert.deepEqual(calls[0], { probe: true })
+  new frameWindow.Notification('Ignored on unsupported host', { body: 'No toast' })
+  await settle(30)
+  assert.equal(calls.at(-1).title, 'Ignored on unsupported host')
+})
+
+test('the desktop caption lifts the conversation header into the top band without clipping it', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, () => 'ok')
+    fire(view, 'dom-ready')
+    await settle()
+    const topbar = calls.find((code) => code.includes('drg-guest-topbar'))
+    assert.ok(topbar, 'the guest layout script must be injected')
+    for (const rule of [
+      'header[data-window-drag]:has([data-conversation-header-leading])',
+      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
+      'height:var(--dsh-windows-titlebar-height)!important;',
+      'position:relative!important;z-index:2!important;',
+      'padding:0 148px 0 20px!important;',
+      '[class*=\\"_centerCol\\"]:has(header[data-window-drag]){overflow:visible!important;}',
+    ]) {
+      assert.ok(topbar.includes(rule), 'missing topbar rule: ' + rule)
+    }
+    assert.ok(topbar.includes(':not([data-fullscreen])'), 'fullscreen drops the guest topbar layout')
+    assert.ok(topbar.includes('toggleAttribute("data-fullscreen"'), 'the host mirrors fullscreen state into the guest')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the guest mirror reports header geometry and the native grips only cover guest-free gaps', async () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const script = local.carrier.sidebarMirror()
+  const observed = []
+  let resizeCallback = null
+  class FakeResizeObserver {
+    constructor(callback) {
+      resizeCallback = callback
+    }
+    observe(node) {
+      observed.push(node)
+    }
+    disconnect() {}
+  }
+  class FakeObserver {
+    constructor(callback) {
+      this.callback = callback
+    }
+    observe() {}
+    disconnect() {}
+  }
+  let headerLeft = 296
+  const header = {
+    getBoundingClientRect: () => ({
+      left: headerLeft,
+      top: 0,
+      right: headerLeft + 1000,
+      bottom: 40,
+      width: 1000,
+      height: 40,
+    }),
+  }
+  const blocked = {
+    closest: (selector) => (selector.includes('button') ? blocked : null),
+  }
+  const documentElement = { getAttribute: () => 'false' }
+  const guestWindow = {
+    document: {
+      documentElement,
+      querySelector: (selector) => (selector === 'header[data-window-drag]' ? header : null),
+      elementFromPoint: (x) => (x >= 400 && x < 600 ? blocked : null),
+    },
+    innerWidth: 1440,
+    MutationObserver: FakeObserver,
+    ResizeObserver: FakeResizeObserver,
+    addEventListener() {},
+    getComputedStyle: () => ({
+      getPropertyValue: (name) => {
+        if (name === '--dsh-windows-titlebar-height') return '40px'
+        if (name === '--dsh-windows-menu-start') return '48px'
+        return ''
+      },
+    }),
+  }
+  const installed = new Function('window', 'return ' + script)(guestWindow)
+  assert.equal(installed.collapsed, false)
+  assert.equal(installed.start, '48px')
+  assert.equal(installed.headerLeft, 296, 'the header left edge is measured, not hard-coded')
+  assert.deepEqual(installed.dragGaps, [
+    { left: 84, right: 400 },
+    { left: 600, right: 1300 },
+  ])
+  assert.deepEqual(guestWindow.__drgBridgeQueue, [
+    {
+      action: 'caption-sidebar',
+      collapsed: false,
+      start: '48px',
+      headerLeft: 296,
+      dragGaps: [
+        { left: 84, right: 400 },
+        { left: 600, right: 1300 },
+      ],
+    },
+  ])
+  assert.equal(observed.length, 2, 'both the document and the header are observed for layout changes')
+  assert.equal(typeof resizeCallback, 'function')
+  headerLeft = 320
+  resizeCallback()
+  assert.equal(guestWindow.__drgBridgeQueue.at(-1).headerLeft, 320, 'layout movement reports fresh geometry')
+})
+
+test('the desktop carrier lays native drag strips over reported gaps and stops before the header', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  const takeScript = local.carrier.intentsScript()
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const root = carrierRoot(doc)
+    const view = carrierView(root)
+    guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) {
+        return {
+          collapsed: false,
+          start: '48px',
+          headerLeft: 296,
+          dragGaps: [
+            { left: 84, right: 296 },
+            { left: 500, right: 700 },
+          ],
+        }
+      }
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code === takeScript) return []
+      return 'ok'
+    })
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    await settle(60)
+    const grips = root.children.filter((node) => node.className === 'drg-carrier-grip')
+    assert.equal(grips.length, 2, 'one base strip plus one extra for the second gap')
+    assert.equal(grips[0].style.left, '84px')
+    assert.equal(grips[0].style.width, '212px')
+    assert.equal(grips[0].style.height, '40px')
+    assert.equal(grips[0].style.right, 'auto')
+    assert.equal(grips[0].attributes['data-drg-grip-extra'], undefined)
+    assert.equal(grips[1].attributes['data-drg-grip-extra'], '')
+    assert.equal(grips[1].attributes['data-testid'], undefined, 'extra strips are not the tested base grip')
+    assert.equal(grips[1].style.left, '500px')
+    assert.equal(grips[1].style.width, '200px')
+    assert.equal(grips[1].style.right, 'auto')
+    assert.match(grips[1].style.cssText, /app-region:drag/)
+    assert.equal(grips[1].style.height, '40px')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('without gap reports the desktop grip falls back to the sidebar band before the known header', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  const takeScript = local.carrier.intentsScript()
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const root = carrierRoot(doc)
+    const view = carrierView(root)
+    guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) return { collapsed: false, start: '48px', headerLeft: 296 }
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code === takeScript) return []
+      return 'ok'
+    })
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    await settle(60)
+    const grip = root.children.find((node) => node.className === 'drg-carrier-grip')
+    assert.equal(grip.style.left, '84px')
+    assert.equal(grip.style.width, '212px', 'the strip stops at the conversation header left edge')
+    assert.equal(grip.style.right, 'auto')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the desktop shell routes web links refused as new windows to the Windows browser and ignores same-origin routes', async () => {
+  const doc = fakeDocument({ captionHeight: '40px' })
+  const opened = []
+  const released = []
+  const offs = []
+  let subscribed = null
+  const local = loadClientPlugin({
+    document: doc,
+    open: (...args) => opened.push(args),
+    desktop: {
+      protocolVersion: 1,
+      browser: {
+        acquire: async () => ({ lease: 'lease-1', partition: 'persist:test' }),
+        release: async (lease) => released.push(lease),
+        onOpenRequested: (lease, listener) => {
+          subscribed = { lease, listener }
+          return () => offs.push(lease)
+        },
+      },
+    },
+  })
+  const { face } = faceOf(local)
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    assert.ok(subscribed, 'the carrier must subscribe to lease-scoped open requests')
+    assert.equal(subscribed.lease, 'lease-1')
+    subscribed.listener('https://example.com/from-shell')
+    assert.deepEqual(opened.at(-1), ['https://example.com/from-shell', '_blank', 'noopener,noreferrer'])
+    subscribed.listener(CARRIER_URL)
+    assert.equal(opened.length, 1, 'a same-origin remote route stays inside the framed app')
+    assert.equal(face.toolStore.take(), null)
+    subscribed.listener('javascript:alert(1)')
+    assert.equal(opened.length, 1, 'unsafe URLs never reach the local browser')
+    assert.deepEqual(
+      { ...face.toolStore.take() },
+      { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+    )
+    await local.carrier.close()
+    assert.deepEqual(offs, ['lease-1'], 'closing the carrier unsubscribes its listener')
+    assert.deepEqual(released, ['lease-1'])
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('external link capture in the framed app covers race-free clicks while keeping login and same-origin popups native', async () => {
+  const { frameWindow, opened, frameNative, face } = await framedCarrier()
+  const external = clickLink(frameWindow, 'https://example.com/from-anchor')
+  assert.equal(external.prevented, true, 'the capture runs before the page handler')
+  assert.equal(external.stopped, true)
+  assert.deepEqual(opened.at(-1), ['https://example.com/from-anchor', '_blank', 'noopener,noreferrer'])
+  const before = opened.length
+  const credential = clickLink(frameWindow, 'https://user:secret@example.com/private')
+  assert.equal(credential.prevented, true, 'credential URLs are refused, not navigated in the remote frame')
+  assert.equal(opened.length, before, 'no credential URL reaches the local browser')
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+  // Same-origin relative and absolute popups stay in the framed document rather than opening the Windows browser.
+  const nativeCalls = frameNative.length
+  assert.equal(frameWindow.open('/sessions/current').native, true)
+  assert.equal(frameWindow.open('http://127.0.0.1:1/dsh-remote-go/remote/h_a/settings').native, true)
+  assert.equal(frameNative.length, nativeCalls + 2)
+  assert.equal(opened.length, before)
+  // about:blank remains the account login popup skeleton.
+  assert.equal(frameWindow.open('about:blank').native, true)
+})
+
+test('an unavailable local browser surfaces a visible notice instead of silently dropping an allowed link', async () => {
+  const { frameWindow, face } = await framedCarrier({ open: null })
+  frameWindow.__drgBridgeSink({ action: 'open-external', url: 'https://example.com/still-allowed' })
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+})
+
+test('the capability bridge replaces Web Notification, routes permission and delivery, and wraps service-worker notifications', async () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const factory = new Function('window', 'return ' + local.carrier.capabilities())
+  class FakeServiceWorkerRegistration {}
+  FakeServiceWorkerRegistration.prototype.showNotification = function () {}
+  const guestWindow = {
+    document: fakeFrameDocument(),
+    innerHeight: 800,
+    URL,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    location: { origin: 'http://127.0.0.1:2', href: 'http://127.0.0.1:2/' },
+    ServiceWorkerRegistration: FakeServiceWorkerRegistration,
+    open: () => null,
+  }
+  assert.equal(factory(guestWindow), 'installed')
+  assert.equal(guestWindow.Notification.permission, 'granted')
+  const first = new guestWindow.Notification('Build finished', { body: 'All tests passed', tag: 'build' })
+  assert.equal(first.title, 'Build finished')
+  assert.equal(first.body, 'All tests passed')
+  assert.equal(first.tag, 'build')
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'Build finished',
+    body: 'All tests passed',
+    tag: 'build',
+  })
+  const queued = guestWindow.__drgBridgeQueue.length
+  new guestWindow.Notification('', { body: '' })
+  assert.equal(guestWindow.__drgBridgeQueue.length, queued, 'an empty notification is not sent to the OS')
+  const pending = guestWindow.Notification.requestPermission()
+  const probe = guestWindow.__drgBridgeQueue.find((entry) => entry.granted === true)
+  assert.ok(probe && typeof probe.id === 'string', 'permission probes carry a reply id')
+  assert.equal(guestWindow.__drgCapabilityReply({ id: probe.id, ok: true, granted: true }), true)
+  assert.equal(await pending, 'granted')
+  const denied = guestWindow.Notification.requestPermission(() => {})
+  const probe2 = guestWindow.__drgBridgeQueue.filter((entry) => entry.granted === true).at(-1)
+  guestWindow.__drgCapabilityReply({ id: probe2.id, ok: true, granted: false })
+  assert.equal(await denied, 'denied')
+  await FakeServiceWorkerRegistration.prototype.showNotification('SW title', { body: 'SW body', tag: 'sw' })
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'SW title',
+    body: 'SW body',
+    tag: 'sw',
+  })
+})
+
+test('the browser carrier routes Notification permission and delivery through the Host API', async () => {
+  const calls = []
+  const { frameWindow, face } = await framedCarrier({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const body = JSON.parse(String(init && init.body))
+      if (body.probe === true) return okAnswer({ ok: true, granted: true })
+      return okAnswer({ ok: true, delivered: true })
+    },
+  })
+  const granted = await frameWindow.Notification.requestPermission()
+  assert.equal(granted, 'granted')
+  const notificationCalls = calls.filter((call) => call.url.endsWith('/notifications'))
+  assert.ok(notificationCalls.length >= 1, 'permission probes use the local notification endpoint')
+  assert.deepEqual(JSON.parse(notificationCalls[0].init.body), { probe: true })
+  new frameWindow.Notification('Task finished', { body: 'Ready to review', tag: 'task-done' })
+  await settle(30)
+  const sent = calls.filter((call) => call.url.endsWith('/notifications')).map((call) => JSON.parse(call.init.body))
+  assert.deepEqual(sent.at(-1), { title: 'Task finished', body: 'Ready to review', tag: 'task-done' })
+  assert.equal(face.toolStore.take(), null, 'a successful system notification is not duplicated as an in-page notice')
+})
+
+test('a Host without Windows notification support denies permission and never shows a toast', async () => {
+  const calls = []
+  const { frameWindow } = await framedCarrier({
+    fetch: async (url, init) => {
+      const body = JSON.parse(String(init && init.body))
+      if (String(url).endsWith('/notifications')) calls.push(body)
+      if (body.probe === true) return okAnswer({ ok: true, granted: false })
+      return okAnswer({ ok: true, delivered: false, reason: 'unsupported' })
+    },
+  })
+  assert.equal(await frameWindow.Notification.requestPermission(), 'denied')
+  assert.deepEqual(calls[0], { probe: true })
+  new frameWindow.Notification('Ignored on unsupported host', { body: 'No toast' })
+  await settle(30)
+  assert.equal(calls.at(-1).title, 'Ignored on unsupported host')
 })

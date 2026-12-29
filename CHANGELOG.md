@@ -15,10 +15,13 @@
 - **附着已有远端 DSH web**：主机可选择 `url` 或 `log` 附着模式，直接复用已在运行的远端 DSH web，不再启动第二个实例、不终止已有实例。`url` 提供启动地址（`http://127.0.0.1:<端口>/?token=...`），`log` 从指定远端日志文件读取最后一条 `dsh web:` 启动行；其中 token 只保存在 DSH 凭据存储或本次内存中，日志、状态与客户端存储只暴露脱敏后的 URL。附着主机复用现有 Host/Origin 校验与同源代理，不提供重启/关闭其远端进程的操作。
 - **远端 DSH 受管启动端口可配置**：主机新增 `remotePort`（默认仍为 `0` 随机端口）；设置后以 `--port <remotePort>` 启动，并兼容接管、重启、关闭与端口检测。
 - **远端界面状态跨重连与重启保留**：新增按主机隔离的远端界面快照（只保存 `dsh.*` / `dsh-*` 的 `localStorage` 偏好，例如对话/侧栏宽度 `dsh.layout.widths`、工作区排序与分组 `dsh.workspace.view.v5`、上次会话 `dsh.sessions.current`），存在 Host 的状态存储中。Web 载体的同源代理在远端 DSH 启动前注入早期脚本恢复并回写这些键；桌面载体在 guest 加载后恢复并按变化轮询保存。每台主机的 UI 隧道本地端口新增可配置的 `localPort`（默认 `0`：首次连接自动选择并记住，重连与本地 DSH 重启沿用；端口被占用时自动换一个并记住）。因此断开重连、远端重挂、Windows DSH 重启或本地端口变化后，不再丢失对话区宽度/工作区排序，也不会回到新建会话页。不同主机、远端地址、启动 profile 或附着目标的状态相互隔离；删除主机同时清理其快照。
+- **Windows 整窗接管的原生顶栏布局**：Windows 桌面端接管远端 DSH 时，远端对话区的顶栏抬入窗口标题带，与本地原生 DSH 的单行顶栏一致（全屏时保留远端原生布局）；可拖拽区域按远端侧栏与顶栏控件位置自动避让，不遮挡窗口按钮、标题栏菜单和远端工具栏。
+- **远端外链与系统通知由 Windows 侧接管**：远端页面里的 HTTP(S) 外链（捕获阶段的普通左键点击、`window.open` / `target=_blank` 以及桌面壳拒绝的新窗口请求）统一交给 Windows 默认浏览器打开；同源路由、修饰键点击、下载控件与登录空白弹窗保持原样，不安全 URL 或本地浏览器不可用时显示可见提示。远端页面的 Web Notification（含 Service Worker 通知）经能力桥交由 Windows 本机发送系统 Toast；非 Windows Host 或系统 Toast 不可用时拒绝通知权限并优雅降级，不影响页面其余功能。
 
 ### 变更
 
 - `HostView` 新增 `remotePort`、`portMappings`、`portMaps`、`attachMode`、`attachUrl`、`attachLogPath`、`attachTokenSaved` 字段（v2.15），以及稳定隧道端口 `localPort`（v2.16）。新增 `GET/PUT /hosts/:id/ui-state` 与同源引导脚本 `GET /hosts/:id/ui-state.js`；Web 代理对 HTML 响应在首个脚本前注入该脚本标签。`API_VERSION` 升到 `2.16`（只增字段与端点）。
+- 新增 `POST /notifications`（能力探测与 Windows 系统 Toast 投递，1.5 秒内相同文案去重）；`API_VERSION` 升到 `2.16`（只增接口，不改变既有字段与行为）。
 
 ## [0.5.0] - 2026-12-28
 
