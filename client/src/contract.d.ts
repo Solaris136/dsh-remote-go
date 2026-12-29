@@ -384,6 +384,8 @@ interface CarrierEntry {
   windowOpenOff?: (() => void) | null
   /** Browser frame only. */
   frame?: HTMLIFrameElement
+  /** Whether the remote side currently owns focus (keys, audio); false when local UI/dialog took it. */
+  remoteFocus?: boolean
   errorLayer?: CarrierErrorLayer
   loadGuard?: CarrierLoadGuard | null
   /** The title bridge: the framed SPA's `<title>`, a low-frequency fallback poll, and the guard against the local
@@ -451,6 +453,7 @@ interface GuestIntentLike {
   granted?: unknown
   headerLeft?: unknown
   dragGaps?: unknown
+  active?: unknown
 }
 /** What `sanitizeGuestIntent` lets through, after the allow-list and the host override. */
 interface SafeGuestIntent {
@@ -470,6 +473,7 @@ interface SafeGuestIntent {
   body?: string
   system?: boolean
   granted?: boolean
+  active?: boolean
 }
 /** One safe interval along the caption band for a native window-drag strip. */
 interface DragGap {

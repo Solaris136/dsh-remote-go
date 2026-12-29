@@ -7,6 +7,7 @@ const GUEST_ACTIONS = new Set([
   'add',
   'manage',
   'disconnect',
+  'focus-side',
 ])
 /** The trust boundary for a framed page's requests: known actions only, and download/disconnect pinned to this host. */
 // A host switch is accepted only for `local` or this host, so reaching a third host goes through Local first.
@@ -35,6 +36,7 @@ function sanitizeGuestIntent(intent: GuestIntentLike, hostId: string): SafeGuest
       }
     }
     if (action === 'open-external') return { action, url: intent.url }
+    if (action === 'focus-side') return { action, hostId, active: intent.active === true }
     if (action === 'notify') {
       // The guest page is untrusted: keep only bounded strings on the system-notification path.
       const clip = (value: unknown, max: number): string =>
@@ -104,6 +106,12 @@ function installWebCarrier(entry: CarrierEntry, existingWindow?: Window | null):
   } catch (_error) {
     // swallow-ok: the capability bridge is best effort; the framed page keeps its own behaviour
   }
+  try {
+    mountGuestFocus(win)
+  } catch (_error) {
+    // swallow-ok: the audio gate is best effort; the framed page keeps its own audio behavior
+  }
+  syncCarrierGuestFocus(entry)
   try {
     mountGuestStorage(win, entry.hostId)
   } catch (_error) {

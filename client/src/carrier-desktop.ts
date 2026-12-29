@@ -186,6 +186,20 @@ async function createDesktopCarrier(
   view.setAttribute('allowpopups', '')
   // A focusable guest keeps the remote page as the active keyboard owner after a host switch.
   view.setAttribute('tabindex', '0')
+  // The DSH desktop main process relays captured desktop shortcuts as preload keyboard events whose owner filter
+  // looks for this marker plus the lease name. The renderer's own native adapter checks matches() in the main
+  // world (the preload sees its isolated world's native matches), so hiding only that selector keeps the local
+  // DSH command registry from acting on shortcuts that belong to the remote guest.
+  view.setAttribute('data-sidebar-browser-frame', 'drg-remote-go')
+  try {
+    if (typeof view.matches === 'function') {
+      const nativeMatches = view.matches.bind(view)
+      view.matches = (selector: string) =>
+        selector === 'webview[data-sidebar-browser-frame]' ? false : nativeMatches(selector)
+    }
+  } catch (_error) {
+    // swallow-ok: an element without an overridable matches() still relies on the shell's own ownership check
+  }
   view.setAttribute('src', 'about:blank#' + String(reservation.lease))
   // Built before any listener, so an event fired during the append cannot read this binding in its temporal dead zone.
   const entry: DesktopCarrierEntry = {
@@ -251,6 +265,9 @@ async function createDesktopCarrier(
         if (entry.view !== view) return
         const capabilities = await installCapabilityBridge(entry)
         if (entry.view !== view) return
+        await installGuestFocus(entry)
+        if (entry.view !== view) return
+        syncCarrierGuestFocus(entry)
         // Recovered titles are optional: start the backfill after the bridges, never block the row on it.
         startDesktopSessionTitles(entry)
         // Each committed document is a fresh install attempt; a sidebar that is not mounted yet retries with backoff.

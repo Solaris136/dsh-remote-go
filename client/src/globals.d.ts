@@ -37,6 +37,10 @@ declare global {
     __drgCapabilityBridge?: boolean
     /** Guest-only: the clipboard receipt slot the desktop carrier answers through. */
     __drgCapabilityReply?: (payload: unknown) => boolean
+    /** Guest-only: focus-side audio gate installed by mountGuestFocus. */
+    __drgFocusGate?: boolean
+    /** Guest-only: host-driven remote focus state for the audio gate. */
+    __drgSetActive?: (active: boolean) => boolean
     /** The guest page's own constructors, read off its window (never the host's). */
     Promise: PromiseConstructor
     URL: typeof URL
@@ -70,6 +74,29 @@ declare global {
   interface DshDesktopBridge {
     protocolVersion?: number
     browser?: DshDesktopBrowser
+    /** Main-process shortcut capture: forwarded only while the active guest is focused. */
+    keyboard?: DshDesktopKeyboard
+  }
+
+  /** One shortcut the DSH desktop main process captured before-input-event for. */
+  interface DshDesktopShortcutInput {
+    kind?: string
+    revision?: string
+    frameName?: string
+    commandId?: string
+    code?: string
+    secondCode?: string
+    control?: boolean
+    alt?: boolean
+    shift?: boolean
+    meta?: boolean
+    repeat?: boolean
+  }
+
+  /** The preload's native-keyboard subscription; it filters embedded inputs by their DOM owner. */
+  interface DshDesktopKeyboard {
+    subscribe(listener: (input: DshDesktopShortcutInput) => void): () => void
+    closeWindow?(revision: string): Promise<void>
   }
 
   /** The lease handed out per remote window; both fields are checked before they are used. */

@@ -20,6 +20,7 @@ interface CarrierShowResult {
 async function showOverlay(options: CarrierShowOptions): Promise<CarrierShowResult> {
   const hostId = typeof options.hostId === 'string' ? options.hostId : ''
   installCarrierShortcutForwarder()
+  installDesktopShortcutBridge()
   carrierPool.wanted = hostId
   return whenCarrierIdle(() => showOverlayNow(hostId, options))
 }
@@ -39,8 +40,128 @@ function waitForGuestPaint(entry: MaybeCarrier, timeoutMs: number): Promise<bool
     .then((value) => value === 'ok' || value === 'no-raf')
   return withTimeout(painted, timeoutMs).then((paintedNow) => paintedNow === true)
 }
+/** The shortcut chord shape shared by host keydown events and main-process keyboard input. */
+interface CarrierShortcutChord {
+  code: string
+  ctrl: boolean
+  alt: boolean
+  shift: boolean
+  meta: boolean
+}
+/** Default Desktop bindings whose DSH Web runtime twin differs on Windows (desktop:* -> web:*). */
+const DESKTOP_TO_WEB_SHORTCUTS: Array<{
+  code: string
+  primary: boolean
+  alt: boolean
+  shift: boolean
+  to: { code?: string; alt?: boolean; shift?: boolean }
+}> = [
+  { code: 'KeyK', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyN', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyB', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'Comma', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyT', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyP', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyO', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyO', primary: true, alt: true, shift: false, to: { alt: false, shift: true } },
+  { code: 'KeyB', primary: true, alt: true, shift: false, to: { alt: false, shift: true } },
+  { code: 'KeyW', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyR', primary: true, alt: false, shift: false, to: { alt: true } },
+  { code: 'KeyF', primary: true, alt: true, shift: false, to: { alt: false, shift: true } },
+  { code: 'KeyA', primary: true, alt: false, shift: true, to: { alt: true, shift: false } },
+  { code: 'KeyG', primary: true, alt: true, shift: false, to: {} },
+  { code: 'KeyU', primary: true, alt: false, shift: true, to: {} },
+  { code: 'Slash', primary: true, alt: false, shift: false, to: {} },
+  { code: 'Backslash', primary: true, alt: false, shift: false, to: {} },
+  { code: 'Enter', primary: true, alt: true, shift: false, to: {} },
+  { code: 'Backquote', primary: true, alt: false, shift: false, to: {} },
+]
+function carrierShortcutKey(code: string): string {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase()
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5)
+  if (code === 'Comma') return ','
+  if (code === 'Slash') return '/'
+  if (code === 'Backslash') return '\\'
+  if (code === 'Backquote') return '`'
+  return code
+}
+/** Translate a Desktop app shortcut to the equivalent remote Web binding; unknown chords pass through. */
+function mapCarrierShortcut(chord: CarrierShortcutChord): CarrierShortcutChord {
+  const primary = chord.ctrl || chord.meta
+  for (const entry of DESKTOP_TO_WEB_SHORTCUTS) {
+    if (
+      entry.code !== chord.code ||
+      entry.primary !== primary ||
+      entry.alt !== chord.alt ||
+      entry.shift !== chord.shift
+    )
+      continue
+    return {
+      code: entry.to.code || chord.code,
+      ctrl: chord.ctrl,
+      alt: entry.to.alt === undefined ? chord.alt : entry.to.alt,
+      shift: entry.to.shift === undefined ? chord.shift : entry.to.shift,
+      meta: chord.meta,
+    }
+  }
+  return chord
+}
+function guestShortcutScript(chord: CarrierShortcutChord, key: string, repeat: boolean): string {
+  const payload = {
+    key,
+    code: chord.code,
+    ctrlKey: chord.ctrl,
+    altKey: chord.alt,
+    shiftKey: chord.shift,
+    metaKey: chord.meta,
+    repeat,
+  }
+  return (
+    '(function(){var p=' +
+    JSON.stringify(payload) +
+    ';var e=new KeyboardEvent("keydown",{key:p.key,code:p.code,ctrlKey:p.ctrlKey,altKey:p.altKey,shiftKey:p.shiftKey,metaKey:p.metaKey,repeat:p.repeat,bubbles:true,cancelable:true,composed:true});(document.activeElement||document.body||document.documentElement).dispatchEvent(e)})()'
+  )
+}
+function dispatchCarrierShortcut(
+  entry: CarrierEntry,
+  chord: CarrierShortcutChord,
+  key?: string,
+  repeat = false,
+): boolean {
+  if (entry.kind !== 'desktop' || guestView(entry) === null) return false
+  fireGuestScript(entry, guestShortcutScript(chord, key || carrierShortcutKey(chord.code), repeat))
+  return true
+}
+/** Apply the remote side's focus state to the guest audio gate and the webview's own mute switch. */
+function setGuestAudioActive(entry: CarrierEntry, active: boolean) {
+  if (entry.kind === 'desktop') {
+    try {
+      const view = entry.view as (WebviewElement & { setAudioMuted?: (muted: boolean) => void }) | undefined
+      if (view && typeof view.setAudioMuted === 'function') view.setAudioMuted(!active)
+    } catch (_error) {
+      // swallow-ok: the guest was replaced before it could mute
+    }
+    fireGuestScript(entry, 'window.__drgSetActive && window.__drgSetActive(' + (active ? 'true' : 'false') + ')')
+    return
+  }
+  const win = webWindow(entry)
+  if (win && typeof win.__drgSetActive === 'function') {
+    try {
+      win.__drgSetActive(active)
+    } catch (_error) {
+      // swallow-ok: a navigating frame has no gate to drive
+    }
+  }
+}
+/** Re-apply the focus side after a guest document (re)load, when the old document's gate no longer exists. */
+function syncCarrierGuestFocus(entry: CarrierEntry) {
+  const active = carrierPool.current === entry.hostId && entry.remoteFocus === true
+  setGuestAudioActive(entry, active)
+}
 /** Move keyboard focus into the guest that is now the active host: its shortcut handlers own the keys. */
 function focusCarrierGuest(entry: CarrierEntry) {
+  entry.remoteFocus = true
+  setGuestAudioActive(entry, true)
   try {
     if (entry.kind === 'desktop') {
       if (entry.view && typeof entry.view.focus === 'function') entry.view.focus()
@@ -69,40 +190,62 @@ function focusCarrierGuest(entry: CarrierEntry) {
 }
 /** Dispatch one host-level DSH shortcut to the active remote guest (desktop webview). */
 function forwardCarrierShortcut(entry: CarrierEntry, event: KeyboardEvent): boolean {
-  if (entry.kind !== 'desktop' || guestView(entry) === null) return false
+  if (entry.kind !== 'desktop' || guestView(entry) === null || entry.remoteFocus !== true) return false
   const ctrl = event.ctrlKey === true || event.metaKey === true
   if (!ctrl) return false
-  // The remote DSH is a Web page: its Windows defaults bind the common shortcuts with Alt (search is
-  // Ctrl+Alt+K), while the local Desktop app binds them without Alt. Translate the shared ones so a
+  // The remote DSH is a Web page: its Windows defaults shift some shortcuts to Alt/Shift (search is
+  // Ctrl+Alt+K), while the local Desktop app binds them without that. Translate the desktop chord so a
   // host-side key that escaped the guest still reaches the same remote action.
-  let alt = event.altKey === true
-  if (event.ctrlKey === true && !alt && event.shiftKey !== true) {
-    if (
-      event.code === 'KeyK' ||
-      event.code === 'KeyN' ||
-      event.code === 'KeyB' ||
-      event.code === 'Comma' ||
-      event.code === 'KeyT'
-    ) {
-      alt = true
-    }
-  }
-  const payload = {
-    key: event.key,
-    code: event.code,
-    ctrlKey: ctrl,
-    altKey: alt,
-    shiftKey: event.shiftKey === true,
-    metaKey: event.metaKey === true,
-    repeat: event.repeat === true,
-  }
-  fireGuestScript(
+  const chord = mapCarrierShortcut({
+    code: typeof event.code === 'string' ? event.code : '',
+    ctrl: event.ctrlKey === true,
+    alt: event.altKey === true,
+    shift: event.shiftKey === true,
+    meta: event.metaKey === true,
+  })
+  return dispatchCarrierShortcut(
     entry,
-    '(function(){var p=' +
-      JSON.stringify(payload) +
-      ';var e=new KeyboardEvent("keydown",{key:p.key,code:p.code,ctrlKey:p.ctrlKey,altKey:p.altKey,shiftKey:p.shiftKey,metaKey:p.metaKey,repeat:p.repeat,bubbles:true,cancelable:true,composed:true});(document.activeElement||document.body||document.documentElement).dispatchEvent(e)})()',
+    chord,
+    typeof event.key === 'string' && event.key !== '' ? event.key : undefined,
+    event.repeat === true,
   )
-  return true
+}
+/** The DSH desktop main process captures desktop shortcuts before the webview sees them and relays them here. */
+function onDesktopShortcutInput(input: DshDesktopShortcutInput) {
+  if (!input || input.kind !== 'webview') return
+  const entry = shownCarrier()
+  if (entry === null || entry.kind !== 'desktop' || entry.remoteFocus !== true) return
+  if (!entry.lease || input.frameName !== entry.lease) return
+  if (typeof input.code !== 'string' || input.code === '') return
+  const chord = mapCarrierShortcut({
+    code: input.code,
+    ctrl: input.control === true,
+    alt: input.alt === true,
+    shift: input.shift === true,
+    meta: input.meta === true,
+  })
+  dispatchCarrierShortcut(entry, chord, undefined, input.repeat === true)
+}
+let desktopShortcutBridgeInstalled = false
+function installDesktopShortcutBridge() {
+  if (desktopShortcutBridgeInstalled) return
+  if (typeof window === 'undefined') return
+  const desktop = window.dshDesktop
+  const keyboard = desktop && desktop.keyboard
+  if (!keyboard || typeof keyboard.subscribe !== 'function') return
+  desktopShortcutBridgeInstalled = true
+  try {
+    keyboard.subscribe(onDesktopShortcutInput)
+  } catch (_error) {
+    desktopShortcutBridgeInstalled = false
+  }
+}
+/** A guest's own focus report switches the side back to remote (e.g. after a local dialog closes and the guest is clicked). */
+function onGuestFocusIntent(hostId: string, active: boolean) {
+  if (active !== true) return
+  const entry = carrierOf(hostId)
+  if (entry === null || carrierPool.current !== entry.hostId) return
+  if (entry.remoteFocus !== true) focusCarrierGuest(entry)
 }
 function onHostShortcutKey(event: KeyboardEvent) {
   const entry = shownCarrier()
@@ -128,8 +271,15 @@ function onHostShortcutKey(event: KeyboardEvent) {
 let carrierShortcutForwarderInstalled = false
 function installCarrierShortcutForwarder() {
   if (carrierShortcutForwarderInstalled) return
-  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+  if (typeof document === 'undefined') return
   carrierShortcutForwarderInstalled = true
+  installDesktopShortcutBridge()
+  // Local dialogs/inputs taking focus must pull the remote side out of the key and audio path; clicking the
+  // guest again puts it back. Capture phase sees React overlays and native shell dialogs alike.
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('focusin', onHostFocusIn as EventListener, true)
+  }
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
   window.addEventListener('keydown', onHostShortcutKey as EventListener, true)
   // Activation of the DSH window (titlebar click, Alt+Tab, restoring from minimized) puts DOM focus on the
   // shell again. Hand it back to the active remote guest, unless the shell is showing its own dialog.
@@ -152,8 +302,27 @@ function installCarrierShortcutForwarder() {
     focusCarrierGuest(entry)
   })
 }
+/** A local shell control took focus: the remote guest yields keys and audio until it is focused again. */
+function onHostFocusIn(event: Event) {
+  const entry = shownCarrier()
+  if (entry === null) return
+  const target = event.target as (Element & { closest?: (selector: string) => Element | null }) | null
+  if (!target) return
+  const inside =
+    target === entry.view ||
+    target === entry.frame ||
+    (entry.root && typeof entry.root.contains === 'function' && entry.root.contains(target))
+  if (inside) {
+    if (entry.remoteFocus !== true) focusCarrierGuest(entry)
+    return
+  }
+  if (target === document.body || target === document.documentElement) return
+  if (entry.remoteFocus !== false) blurCarrierGuest(entry)
+}
 /** Give focus back to the local DSH page when the remote host stops being the active one. */
 function blurCarrierGuest(entry: CarrierEntry) {
+  entry.remoteFocus = false
+  setGuestAudioActive(entry, false)
   try {
     if (entry.kind === 'desktop') {
       if (entry.view && typeof entry.view.blur === 'function') entry.view.blur()
@@ -286,6 +455,7 @@ async function disposeCarrier(entry: MaybeCarrier) {
   // React state cannot clear it: a disconnect arrives through a subscription whose closure holds the target from mount.
   const wasShown = carrierPool.current === entry.hostId
   if (wasShown) blurCarrierGuest(entry)
+  if (!wasShown) setGuestAudioActive(entry, false)
   if (wasShown) {
     carrierPool.current = null
     ownCaptionBand(null, false)

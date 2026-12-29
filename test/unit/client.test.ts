@@ -421,7 +421,7 @@ function takeoverPage(options = {}) {
       options.caption === undefined
         ? undefined
         : () => ({ getPropertyValue: (name) => (name === '--dsh-windows-titlebar-height' ? options.caption : '') }),
-    desktop: desktopBridge(leases, released),
+    desktop: options.desktop || desktopBridge(leases, released),
     windowListeners: options.windowListeners,
   })
   return { doc, local, leases, released }
@@ -3219,6 +3219,23 @@ test('a guest intent can act on its own host only', () => {
   assert.equal(sanitizeGuestIntent({ target: 'local' }, 'h_a').target, 'local')
   assert.equal(sanitizeGuestIntent({ action: 'connect', hostId: 'h_a' }, 'h_a'), null)
   assert.equal(sanitizeGuestIntent({ action: 'download-file', path: 'relative' }, 'h_a'), null)
+  // Focus reports are carry-only: the host binds the origin and coerces the flag to a boolean.
+  assert.deepEqual(
+    { ...sanitizeGuestIntent({ action: 'focus-side', active: true, hostId: 'h_victim' }, 'h_a') },
+    {
+      action: 'focus-side',
+      hostId: 'h_a',
+      active: true,
+    },
+  )
+  assert.deepEqual(
+    { ...sanitizeGuestIntent({ action: 'focus-side', active: 'yes' }, 'h_a') },
+    {
+      action: 'focus-side',
+      hostId: 'h_a',
+      active: false,
+    },
+  )
 })
 
 test('a carrier load guard does not fire for a 15s slow document before the 25s budget', () => {
@@ -3977,6 +3994,451 @@ test('host shortcuts captured by the shell are forwarded to the active remote gu
     assert.deepEqual(altK, { prevented: true, stopped: true })
     const altForwarded = calls.filter((script) => script.includes('new KeyboardEvent')).at(-1) || ''
     assert.ok(altForwarded.includes('"code":"KeyK"') && altForwarded.includes('"altKey":true'))
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('host shortcut forwarding maps the DSH desktop defaults onto the remote Web bindings', async () => {
+  const listeners = {}
+  const { doc, local } = takeoverPage({ caption: '40px', windowListeners: listeners })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, () => 'ok')
+    const keyNames = {
+      KeyK: 'k',
+      KeyN: 'n',
+      KeyB: 'b',
+      KeyT: 't',
+      KeyP: 'p',
+      KeyO: 'o',
+      KeyW: 'w',
+      KeyR: 'r',
+      KeyF: 'f',
+      KeyA: 'a',
+      KeyG: 'g',
+      KeyU: 'u',
+      Comma: ',',
+      Slash: '/',
+      Backslash: '\\',
+      Backquote: '`',
+      Enter: 'Enter',
+    }
+    const send = (code, mods = {}) => {
+      let prevented = false
+      let stopped = false
+      for (const handler of listeners.keydown || []) {
+        handler({
+          target: doc.body,
+          code,
+          key: keyNames[code] || '',
+          ctrlKey: true,
+          altKey: false,
+          shiftKey: false,
+          metaKey: false,
+          repeat: false,
+          preventDefault: () => {
+            prevented = true
+          },
+          stopImmediatePropagation: () => {
+            stopped = true
+          },
+          ...mods,
+        })
+      }
+      return { prevented, stopped }
+    }
+    const cases = [
+      ['KeyK', {}, 'KeyK', true, false],
+      ['KeyN', {}, 'KeyN', true, false],
+      ['KeyB', {}, 'KeyB', true, false],
+      ['Comma', {}, 'Comma', true, false],
+      ['KeyT', {}, 'KeyT', true, false],
+      ['KeyP', {}, 'KeyP', true, false],
+      ['KeyO', {}, 'KeyO', true, false],
+      ['KeyO', { altKey: true }, 'KeyO', false, true],
+      ['KeyB', { altKey: true }, 'KeyB', false, true],
+      ['KeyW', {}, 'KeyW', true, false],
+      ['KeyR', {}, 'KeyR', true, false],
+      ['KeyF', { altKey: true }, 'KeyF', false, true],
+      ['KeyA', { shiftKey: true }, 'KeyA', true, false],
+      ['KeyG', { altKey: true }, 'KeyG', true, false],
+      ['KeyU', { shiftKey: true }, 'KeyU', false, true],
+      ['Slash', {}, 'Slash', false, false],
+      ['Backslash', {}, 'Backslash', false, false],
+      ['Enter', { altKey: true }, 'Enter', true, false],
+      ['Backquote', {}, 'Backquote', false, false],
+    ]
+    for (const [code, mods, wantCode, wantAlt, wantShift] of cases) {
+      calls.length = 0
+      assert.deepEqual(send(code, mods), { prevented: true, stopped: true }, `${code} must be consumed`)
+      const script = calls.find((entry) => entry.includes('new KeyboardEvent'))
+      assert.ok(script, `${code} must reach the guest`)
+      const payload = JSON.parse(script.slice(script.indexOf('var p=') + 6, script.indexOf(';var e=')))
+      assert.equal(payload.code, wantCode, `${code} keeps its code`)
+      assert.equal(payload.ctrlKey, true)
+      assert.equal(payload.altKey, wantAlt, `${code} maps Alt`)
+      assert.equal(payload.shiftKey, wantShift, `${code} maps Shift`)
+    }
+    // Host inputs and dialogs keep their own keys instead of being forwarded into the remote page.
+    calls.length = 0
+    const input = { closest: (selector) => (selector.includes('input') ? input : null) }
+    let prevented = false
+    let stopped = false
+    for (const handler of listeners.keydown || []) {
+      handler({
+        target: input,
+        code: 'KeyK',
+        key: 'k',
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        repeat: false,
+        preventDefault: () => {
+          prevented = true
+        },
+        stopImmediatePropagation: () => {
+          stopped = true
+        },
+      })
+    }
+    assert.deepEqual({ prevented, stopped }, { prevented: false, stopped: false }, 'a host input is never hijacked')
+    assert.equal(calls.filter((entry) => entry.includes('new KeyboardEvent')).length, 0)
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('desktop main-process shortcuts reach the focused guest and release on local focus, switch and hide', async () => {
+  const listeners = {}
+  const subscribers = []
+  const leases = []
+  const released = []
+  const desktop = {
+    protocolVersion: 1,
+    browser: {
+      acquire: async () => {
+        const lease = 'lease-' + (leases.length + 1)
+        leases.push(lease)
+        return { lease, partition: 'persist:dsh-remote-go:' + lease }
+      },
+      release: async (lease) => released.push(lease),
+    },
+    keyboard: {
+      subscribe(listener) {
+        subscribers.push(listener)
+        return () => {}
+      },
+    },
+  }
+  const { doc, local } = takeoverPage({ desktop, windowListeners: listeners })
+  const created = []
+  const originalCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag)
+    if (tag === 'webview') {
+      node.focusCalls = 0
+      node.blurCalls = 0
+      node.audioMuted = []
+      node.focus = () => {
+        node.focusCalls += 1
+      }
+      node.blur = () => {
+        node.blurCalls += 1
+      }
+      node.matches = (selector) =>
+        selector === 'webview[data-sidebar-browser-frame]'
+          ? node.hasAttribute('data-sidebar-browser-frame')
+          : selector === 'webview'
+      node.hostMatches = node.matches
+      node.setAudioMuted = (muted) => node.audioMuted.push(muted)
+      created.push(node)
+    }
+    return node
+  }
+  const emit = (input) => {
+    for (const subscriber of subscribers) {
+      subscriber({ revision: 'rev-1', control: false, alt: false, shift: false, meta: false, repeat: false, ...input })
+    }
+  }
+  const shortcutCount = (calls) => calls.filter((entry) => entry.includes('new KeyboardEvent')).length
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const viewA = created[0]
+    assert.equal(subscribers.length, 1, 'the plugin subscribes to the main-process keyboard bridge')
+    assert.equal(viewA.getAttribute('data-sidebar-browser-frame'), 'drg-remote-go')
+    assert.equal(
+      viewA.hostMatches('webview[data-sidebar-browser-frame]'),
+      true,
+      'preload isolated world keeps native matches',
+    )
+    assert.equal(
+      viewA.matches('webview[data-sidebar-browser-frame]'),
+      false,
+      'the local native adapter rejects the guest',
+    )
+    assert.equal(viewA.matches('webview'), true, 'other selectors still work')
+    const callsA = guestScripts(viewA, () => 'ok')
+    fire(viewA, 'did-stop-loading')
+    await settle()
+    assert.ok(ranScript(callsA, 'function mountGuestFocus'), 'the focus audio gate is injected after load')
+    assert.ok(
+      callsA.some((entry) => entry.includes('__drgSetActive(true)')),
+      'the loaded guest is told it owns focus',
+    )
+    callsA.length = 0
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1)
+    assert.ok(callsA.at(-1).includes('"code":"KeyK"') && callsA.at(-1).includes('"altKey":true'))
+    callsA.length = 0
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true, alt: true })
+    assert.ok(
+      callsA.at(-1).includes('"code":"KeyK"') && callsA.at(-1).includes('"altKey":true'),
+      'Ctrl+Alt+K passes through unchanged',
+    )
+    emit({ kind: 'keyboard', frameName: '', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1, 'a local-shell shortcut is never relayed to the guest')
+    emit({ kind: 'webview', frameName: 'other-lease', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1, 'another guest lease is ignored')
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyB', control: true, alt: true })
+    assert.ok(
+      callsA.at(-1).includes('"code":"KeyB"') &&
+        callsA.at(-1).includes('"altKey":false') &&
+        callsA.at(-1).includes('"shiftKey":true'),
+    )
+    // A local dialog/input takes focus: the guest loses keys and audio.
+    callsA.length = 0
+    doc.listeners.focusin({ target: fakeNode('input') })
+    assert.ok(viewA.blurCalls > 0, 'the remote guest yields focus')
+    assert.equal(viewA.audioMuted.at(-1), true, 'the desktop webview is muted')
+    assert.ok(
+      callsA.some((entry) => entry.includes('__drgSetActive(false)')),
+      'the in-page audio gate pauses media',
+    )
+    const afterLocal = shortcutCount(callsA)
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), afterLocal, 'shortcuts are not stolen from a focused local control')
+    let prevented = false
+    for (const handler of listeners.keydown || []) {
+      handler({
+        target: doc.body,
+        code: 'KeyK',
+        key: 'k',
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        repeat: false,
+        preventDefault: () => {
+          prevented = true
+        },
+        stopImmediatePropagation: () => {},
+      })
+    }
+    assert.equal(prevented, false, 'host keys stay local while local focus owns them')
+    // Clicking/focusing the guest again returns ownership.
+    callsA.length = 0
+    doc.listeners.focusin({ target: viewA })
+    assert.equal(viewA.audioMuted.at(-1), false)
+    assert.ok(callsA.some((entry) => entry.includes('__drgSetActive(true)')))
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1)
+    // Switching hosts releases the old guest and only the newly shown guest receives shortcuts.
+    await local.carrier.open({ hostId: 'h_b', url: 'http://127.0.0.1:43210/?token=b' })
+    const viewB = created[1]
+    assert.equal(viewA.audioMuted.at(-1), true, 'the hidden host stops its audio')
+    assert.ok(viewA.blurCalls > 0)
+    const callsB = guestScripts(viewB, () => 'ok')
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsB), 0, 'the previous host no longer receives keys')
+    emit({ kind: 'webview', frameName: 'lease-2', code: 'KeyN', control: true })
+    assert.equal(shortcutCount(callsB), 1)
+    assert.ok(callsB.at(-1).includes('"code":"KeyN"') && callsB.at(-1).includes('"altKey":true'))
+    // Returning to local releases focus and audio for the last guest.
+    local.carrier.hide()
+    assert.equal(viewB.audioMuted.at(-1), true)
+    emit({ kind: 'webview', frameName: 'lease-2', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsB), 1, 'a hidden guest receives no shortcuts')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the guest audio gate pauses media and WebAudio when local focus wins and resumes them on return', () => {
+  const windowListeners = {}
+  const mediaElements = []
+  const document = fakeFrameDocument()
+  document.querySelectorAll = (selector) => (selector === 'audio,video' ? mediaElements : [])
+  function makeMedia() {
+    return new FakeMediaElement()
+  }
+  function FakeMediaElement() {
+    this.paused = true
+    this.isConnected = true
+    this.playCalls = 0
+    this.pauseCalls = 0
+  }
+  FakeMediaElement.prototype = {
+    play() {
+      this.playCalls += 1
+      this.paused = false
+      return Promise.resolve()
+    },
+    pause() {
+      this.pauseCalls += 1
+      this.paused = true
+    },
+  }
+  function FakeAudio() {
+    return new FakeMediaElement()
+  }
+  FakeAudio.prototype = FakeMediaElement.prototype
+  function FakeAudioContext() {
+    this.state = 'running'
+    this.resumeCalls = 0
+    this.suspendCalls = 0
+  }
+  FakeAudioContext.prototype.resume = function () {
+    this.resumeCalls += 1
+    this.state = 'running'
+    return Promise.resolve()
+  }
+  FakeAudioContext.prototype.suspend = function () {
+    this.suspendCalls += 1
+    this.state = 'suspended'
+    return Promise.resolve()
+  }
+  function FakeAudioNode() {}
+  FakeAudioNode.prototype.connect = function () {
+    return this
+  }
+  const guestWindow = {
+    document,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    addEventListener(type, handler) {
+      windowListeners[type] = windowListeners[type] || []
+      windowListeners[type].push(handler)
+    },
+    removeEventListener() {},
+    HTMLMediaElement: FakeMediaElement,
+    Audio: FakeAudio,
+    AudioContext: FakeAudioContext,
+    AudioNode: FakeAudioNode,
+  }
+  // One context was created before the gate installed; connecting a node later must still discover it.
+  const legacyContext = new FakeAudioContext()
+  const factory = new Function('window', 'return ' + plugin.carrier.focusGate())
+  assert.equal(factory(guestWindow), 'installed')
+  assert.equal(factory(guestWindow), 'already', 'the gate installs once per document')
+  assert.equal(guestWindow.__drgFocusGate, true)
+  assert.equal(typeof guestWindow.__drgSetActive, 'function')
+  // A playing Audio and a running WebAudio context are owned by the remote side while it is focused.
+  const first = new guestWindow.Audio('tone')
+  mediaElements.push(first)
+  void first.play()
+  assert.equal(first.paused, false)
+  assert.equal(first.playCalls, 1)
+  const context = new guestWindow.AudioContext()
+  assert.equal(context.state, 'running')
+  const legacyNode = new FakeAudioNode()
+  legacyNode.context = legacyContext
+  legacyNode.connect()
+  // Local focus wins: playing media pauses and running contexts suspend.
+  assert.equal(guestWindow.__drgSetActive(false), false)
+  assert.equal(first.paused, true)
+  assert.equal(first.pauseCalls, 1)
+  assert.equal(context.state, 'suspended')
+  assert.equal(context.suspendCalls, 1)
+  assert.equal(legacyContext.state, 'suspended', 'a pre-existing context is suspended once discovered')
+  assert.equal(legacyContext.suspendCalls, 1)
+  // Sounds requested while the remote side is inactive do not start, but are remembered for its return.
+  const second = new guestWindow.Audio('later')
+  mediaElements.push(second)
+  void second.play()
+  assert.equal(second.paused, true)
+  assert.equal(second.playCalls, 0)
+  const laterContext = new guestWindow.AudioContext()
+  assert.equal(laterContext.state, 'suspended')
+  assert.equal(laterContext.suspendCalls, 1)
+  assert.equal(guestWindow.__drgSetActive(true), true)
+  assert.equal(first.paused, false, 'the originally playing media resumes')
+  assert.equal(first.playCalls, 2)
+  assert.equal(second.paused, false, 'the deferred sound starts on return')
+  assert.equal(second.playCalls, 1)
+  assert.equal(context.state, 'running')
+  assert.equal(context.resumeCalls, 1)
+  assert.equal(legacyContext.state, 'running')
+  assert.equal(legacyContext.resumeCalls, 1)
+  assert.equal(laterContext.state, 'running')
+  assert.equal(laterContext.resumeCalls, 1)
+  // A user pause is not overridden by the next focus return.
+  first.pause()
+  assert.equal(guestWindow.__drgSetActive(false), false)
+  assert.equal(guestWindow.__drgSetActive(true), true)
+  assert.equal(first.paused, true)
+  assert.equal(first.playCalls, 2)
+  // An autoplay started outside play() is still paused by the capture play listener while inactive.
+  guestWindow.__drgSetActive(false)
+  const autoplay = makeMedia()
+  autoplay.paused = false
+  const playHandlers = document.listeners.play || []
+  assert.ok(playHandlers.length > 0)
+  for (const handler of playHandlers) handler({ target: autoplay })
+  assert.equal(autoplay.paused, true)
+  // Focusing the guest document reports the remote side to the host bridge.
+  for (const handler of windowListeners.focus || []) handler({})
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), { action: 'focus-side', active: true })
+})
+
+test('local focus suspends remote audio and guest focus reports return it; remote notifications still toast once', async () => {
+  const calls = []
+  const { local, doc, frame, frameWindow, face } = await framedCarrier({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const body = JSON.parse(String(init && init.body))
+      if (body.probe === true) return okAnswer({ ok: true, granted: true })
+      return okAnswer({ ok: true, delivered: true })
+    },
+  })
+  try {
+    assert.equal(frameWindow.__drgFocusGate, true, 'the browser carrier installs the same audio gate')
+    assert.equal(typeof frameWindow.__drgSetActive, 'function')
+    const activeStates = []
+    const nativeSetActive = frameWindow.__drgSetActive
+    frameWindow.__drgSetActive = (active) => {
+      activeStates.push(active)
+      return nativeSetActive(active)
+    }
+    const focusEvents = []
+    frame.focus = () => focusEvents.push('frame')
+    frame.blur = () => focusEvents.push('frame-blur')
+    frameWindow.focus = () => focusEvents.push('window')
+    frameWindow.blur = () => focusEvents.push('window-blur')
+    // A local control takes focus: the remote guest is blurred and its audio gate deactivated.
+    doc.listeners.focusin({ target: fakeNode('button') })
+    assert.deepEqual(activeStates, [false])
+    assert.ok(focusEvents.includes('frame-blur') && focusEvents.includes('window-blur'))
+    // A remote notification still becomes exactly one Windows toast and never an in-page duplicate.
+    const before = calls.filter((call) => call.url.endsWith('/notifications')).length
+    new frameWindow.Notification('Background finished', { body: 'while local is focused', tag: 'bg-task' })
+    await settle(30)
+    const sent = calls
+      .filter((call) => call.url.endsWith('/notifications'))
+      .map((call) => JSON.parse(String(call.init.body)))
+    assert.equal(sent.length, before + 1)
+    assert.deepEqual(sent.at(-1), { title: 'Background finished', body: 'while local is focused', tag: 'bg-task' })
+    assert.equal(face.toolStore.take(), null, 'the toast is not duplicated as a shell notice')
+    // Clicking/focusing the guest reports focus-side through the capability bridge and takes ownership back.
+    frameWindow.__drgBridgeSink({ action: 'focus-side', active: true })
+    assert.deepEqual(activeStates, [false, true])
+    assert.ok(focusEvents.includes('frame') && focusEvents.includes('window'))
+    // Returning to local releases the audio gate again.
+    local.carrier.hide()
+    assert.equal(activeStates.at(-1), false)
   } finally {
     await local.carrier.close()
   }

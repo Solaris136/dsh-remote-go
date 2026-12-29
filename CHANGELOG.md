@@ -25,6 +25,11 @@
 - `HostView` 新增 `remotePort`、`portMappings`、`portMaps`、`attachMode`、`attachUrl`、`attachLogPath`、`attachTokenSaved` 字段（v2.15），以及稳定隧道端口 `localPort`（v2.16）和 `attachCommand`、`restartCommand`、`stopCommand`（v2.18）。新增 `GET/PUT /hosts/:id/ui-state` 与同源引导脚本 `GET /hosts/:id/ui-state.js`；Web 代理对 HTML 响应在首个脚本前注入该脚本标签。`API_VERSION` 升到 `2.16`（只增字段与端点）。
 - 新增 `POST /notifications`（能力探测与 Windows 系统 Toast 投递，1.5 秒内相同文案去重）；`API_VERSION` 升到 `2.16`（只增接口，不改变既有字段与行为）。
 
+### 修复
+
+**快捷键、通知与声音按焦点侧接管**：远端 guest 聚焦时，DSH 桌面壳主进程在 `before-input-event` 捕获的快捷键经 `dshDesktop.keyboard` 订阅转交给当前活动的远端 guest，并按 `desktop:* → web:*` 绑定表映射（如 `Ctrl+K → Ctrl+Alt+K`、`Ctrl+N → Ctrl+Alt+N`、`Ctrl+B → Ctrl+Alt+B`、`Ctrl+, → Ctrl+Alt+,`、`Ctrl+P/T/O/W/R`、`Ctrl+Alt+O → Ctrl+Shift+O`、`Ctrl+Alt+B → Ctrl+Shift+B`、`Ctrl+Alt+F → Ctrl+Shift+F`、`Ctrl+Shift+A → Ctrl+Alt+A` 等）；只有当前显示的 host lease 生效，本地输入框/对话框聚焦时不转发，切回本地、切换主机或隐藏接管层时释放焦点与音频。
+- **远端音频随焦点暂停/恢复**：能力桥注入的焦点门控包装 `Audio` / `HTMLMediaElement` 与 `AudioContext`，远端失焦时暂停播放中的媒体、挂起运行中的 WebAudio（桌面端同时 `setAudioMuted`），本地聚焦时不启动远端新请求的声音；远端重新聚焦或切回远端时恢复此前播放的媒体/上下文。注入前已创建、之后创建节点并 `connect()` 的 WebAudio 上下文也会被识别。远端 `Notification` 仍只经 Windows Toast 投递一次，本地 DSH 通知不受影响。
+
 ## [0.5.0] - 2026-12-28
 
 适配 DSH 0.4：最低版本抬到 `0.4.0-rc.1`，移除已被官方 SSH 执行主机覆盖的 `remote_exec`，保留的两个模型工具只读。**DSH 0.3 支持与 `remote_exec` 移除是破坏性变更，因此次版本号升到 0.5.0。**

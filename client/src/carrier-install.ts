@@ -20,6 +20,10 @@ async function installGuestTools(entry: MaybeCarrier): Promise<boolean> {
 async function installCapabilityBridge(entry: MaybeCarrier): Promise<boolean> {
   return guestLive(await runGuestScript(entry, CAPABILITY_BRIDGE_SCRIPT, 'error'))
 }
+/** Focus-side audio gate: one install per document, re-applied after every load stop like the row. */
+async function installGuestFocus(entry: MaybeCarrier): Promise<boolean> {
+  return guestLive(await runGuestScript(entry, GUEST_FOCUS_SCRIPT, 'error'))
+}
 /** Hand one bridge answer back to the guest; the desktop carrier has no direct callback, only this eval channel. */
 function replyToGuest(entry: MaybeCarrier, id: unknown, result: { ok?: unknown } | null | undefined) {
   const receipt = result && typeof result === 'object' ? (result as Record<string, unknown>) : {}

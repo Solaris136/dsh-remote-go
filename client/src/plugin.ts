@@ -152,6 +152,11 @@ function apply(ctx: PluginCtx) {
       if (code === 'clipboard-failed') message = t('clipboardWriteFailed')
       else if (typeof intent.text === 'string' && intent.text !== '') message = t('remoteNoticePrefix') + intent.text
       if (message !== '') toolStore.requestNotice({ tone: intent.tone === 'error' ? 'error' : 'info', text: message })
+    } else if (action === 'focus-side') {
+      // A guest reported focus inside the remote document: the remote side owns keys, audio and notifications.
+      if (typeof intent.hostId === 'string' && typeof intent.active === 'boolean') {
+        onGuestFocusIntent(intent.hostId, intent.active)
+      }
     } else if (action === 'add') openWizard({ mode: 'add', host: null })
     else if (action === 'manage') panelStore.requestIntent({ kind: 'manage' })
     else if (action === 'disconnect' && typeof intent.hostId === 'string') {
@@ -220,6 +225,7 @@ const __drgExport = {
     {
       script: () => HOST_ROW_SCRIPT,
       guestTools: () => GUEST_TOOLS_SCRIPT,
+      focusGate: () => GUEST_FOCUS_SCRIPT,
       capabilities: () => CAPABILITY_BRIDGE_SCRIPT,
     },
     {
