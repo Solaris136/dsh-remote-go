@@ -176,6 +176,9 @@ async function execRemoteCommandOnce(ssh: SshPort, command: string, timeoutMs: n
 function shouldRetryWithLoginShell(command: string, result: CommandRunResult): boolean {
   if (result.timedOut) return false
   const trimmed = command.trim()
+  // The hardened remote wrapper only allows `dsh_web ...` on the host when sent as the exact bare SSH
+  // command; wrapping it in `bash -lc` enters the container and is rejected there. Never wrap dsh_web.
+  if (/^(?:dsh_web\b|(?:\/\S*\/)?dsh_web\b)/.test(trimmed)) return false
   if (/^(?:bash|sh|zsh)\s+-l(?:ogin)?c\s/.test(trimmed)) return false
   if (result.code === 127) return true
   const text = `${result.stderr}\n${result.stdout}`

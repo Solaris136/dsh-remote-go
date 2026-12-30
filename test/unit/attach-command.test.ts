@@ -132,18 +132,18 @@ test('runRemoteCommand: missing executable or container wrapper failure retries 
     },
   })
   await ssh.connect()
-  const result = await runRemoteCommand(ssh, `'/mnt/scripts/dsh_web' url --json`, { timeoutMs: 1234 })
+  const result = await runRemoteCommand(ssh, `'/mnt/scripts/helper' url --json`, { timeoutMs: 1234 })
   assert.equal(calls.length, 2)
-  assert.equal(calls[0].command, `'/mnt/scripts/dsh_web' url --json`)
+  assert.equal(calls[0].command, `'/mnt/scripts/helper' url --json`)
   assert.ok(calls[1].command.startsWith('bash -lc '), 'fallback goes through a login shell')
-  assert.ok(calls[1].command.includes('/mnt/scripts/dsh_web') && calls[1].command.includes('url --json'))
+  assert.ok(calls[1].command.includes('/mnt/scripts/helper') && calls[1].command.includes('url --json'))
   assert.equal(calls[1].options.timeoutMs, 1234)
   assert.equal(result.ok, true)
   assert.equal(result.loginShell, true)
   assert.equal(result.code, 0)
 })
 
-test('runRemoteCommand: when both direct and login-shell attempts fail, diagnostics stay redacted and name both attempts', async () => {
+test('runRemoteCommand: a bare dsh_web failure is never wrapped in a login shell and keeps redacted direct diagnostics', async () => {
   const calls = []
   const ssh = new FakeSsh({
     exec: async (command) => {
@@ -168,11 +168,13 @@ test('runRemoteCommand: when both direct and login-shell attempts fail, diagnost
   })
   await ssh.connect()
   const result = await runRemoteCommand(ssh, 'dsh_web url --json')
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0], 'dsh_web url --json')
   assert.equal(result.ok, false)
   assert.equal(result.code, 127)
-  assert.ok(result.detail.includes('direct [127]:'))
-  assert.ok(result.detail.includes('login-shell [127]:'))
+  assert.equal(result.loginShell, undefined)
+  assert.ok(result.detail.includes('command not found'))
+  assert.ok(!result.detail.includes('login-shell ['))
   assert.ok(!result.detail.includes(OLD_TOKEN))
   assert.ok(!result.detail.includes(NEW_TOKEN))
 })

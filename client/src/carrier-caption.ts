@@ -381,6 +381,11 @@ const GUEST_TOPBAR_CSS = [
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs] button{',
   'white-space:nowrap!important;',
   '}',
+  // dsh-claude-style hides the view-tabs wrapper by opacity only; an invisible full-width wrapper must not
+  // swallow clicks meant for the title row or small header controls until the header is hovered again.
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-dsh-header-visibility="hidden"] [data-dsh-view-tabs] *{',
+  'pointer-events:none!important;',
+  '}',
 ].join('')
 /** One round trip that takes the guest's intents and clears them: two calls let one queued between them be wiped. */
 // A wiped rail report never comes back, because the guest already recorded that state as reported.
