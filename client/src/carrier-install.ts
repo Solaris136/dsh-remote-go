@@ -65,6 +65,7 @@ function startHostRowPoll(entry: CarrierEntry) {
               typeof intent.start === 'string' ? intent.start : '',
               intent.headerLeft,
               intent.dragGaps,
+              intent.viewportWidth,
             )
             continue
           }

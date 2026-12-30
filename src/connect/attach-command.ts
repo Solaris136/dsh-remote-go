@@ -4,7 +4,7 @@
 import { ATTACH_COMMAND_MAX_BYTES, ATTACH_COMMAND_TIMEOUT_MS } from '../constants.js'
 import { redactText } from '../redact.js'
 import type { SshExecResult, SshPort } from '../ssh-port.js'
-import { isLoopbackHost, isPid, messageOf } from '../util.js'
+import { isLoopbackHost, isPid, messageOf, shellQuote } from '../util.js'
 
 export interface CommandTarget {
   port: number
@@ -38,6 +38,8 @@ export interface CommandRunResult {
   stderr: string
   /** A redacted, single-line excerpt for error messages: never raw stdout on success. */
   detail: string
+  /** True when the command succeeded only after retrying through a login shell. */
+  loginShell?: boolean
 }
 
 /** Bound and redact a command diagnostic so a token echoed by a failing command can never reach a view or log. */
@@ -131,12 +133,7 @@ export function parseAttachCommandOutput(stdout: unknown): AttachCommandParse {
 }
 
 /** Run one configured command over the live SSH exec channel: non-interactive stdio, bounded time and output. */
-export async function runRemoteCommand(
-  ssh: SshPort,
-  command: string,
-  options: { timeoutMs?: number } = {},
-): Promise<CommandRunResult> {
-  const timeoutMs = options.timeoutMs ?? ATTACH_COMMAND_TIMEOUT_MS
+async function execRemoteCommandOnce(ssh: SshPort, command: string, timeoutMs: number): Promise<CommandRunResult> {
   let result: SshExecResult
   try {
     result = await ssh.exec(command, { timeoutMs, maxBytes: ATTACH_COMMAND_MAX_BYTES })
@@ -173,4 +170,33 @@ export async function runRemoteCommand(
   }
   const detail = safeCommandDetail(stderr) || jsonDetail || safeCommandDetail(stdout)
   return { ok: code === 0 && !timedOut, code, timedOut, stdout, stderr, detail }
+}
+
+/** A command that failed because its executable/wrapper was not in the non-login PATH can succeed under `bash -lc`. */
+function shouldRetryWithLoginShell(command: string, result: CommandRunResult): boolean {
+  if (result.timedOut) return false
+  const trimmed = command.trim()
+  if (/^(?:bash|sh|zsh)\s+-l(?:ogin)?c\s/.test(trimmed)) return false
+  if (result.code === 127) return true
+  const text = `${result.stderr}\n${result.stdout}`
+  return /command not found|No such file or directory|not found|当前在容器内|dsh_web 不可用/i.test(text)
+}
+
+/** Run one configured command over the live SSH exec channel: non-interactive stdio, bounded time and output.
+ *  When the direct exec fails with a missing executable/container-wrapper diagnostic, retry once through a
+ *  login shell (`bash -lc <quoted command>`) and report both attempts (redacted) if both fail. */
+export async function runRemoteCommand(
+  ssh: SshPort,
+  command: string,
+  options: { timeoutMs?: number } = {},
+): Promise<CommandRunResult> {
+  const timeoutMs = options.timeoutMs ?? ATTACH_COMMAND_TIMEOUT_MS
+  const direct = await execRemoteCommandOnce(ssh, command, timeoutMs)
+  if (direct.ok || !shouldRetryWithLoginShell(command, direct)) return direct
+  const login = await execRemoteCommandOnce(ssh, `bash -lc ${shellQuote(command)}`, timeoutMs)
+  if (login.ok) return { ...login, loginShell: true }
+  const detail = safeCommandDetail(
+    `direct [${direct.code ?? 'error'}]: ${direct.detail}; login-shell [${login.code ?? 'error'}]: ${login.detail}`,
+  )
+  return { ...login, detail }
 }

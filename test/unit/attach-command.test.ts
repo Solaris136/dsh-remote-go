@@ -75,8 +75,10 @@ test('parseAttachCommandOutput: missing, malformed, non-loopback and token-less 
 
 test('runRemoteCommand: single non-interactive exec with bounded timeout/bytes and redacted diagnostics', async () => {
   let seen = null
+  let attempts = 0
   const ssh = new FakeSsh({
     exec: async (command, options) => {
+      attempts += 1
       seen = { command, options }
       return { code: 1, signal: null, stdout: `failed token=${NEW_TOKEN}`, stderr: '', timedOut: false }
     },
@@ -88,6 +90,7 @@ test('runRemoteCommand: single non-interactive exec with bounded timeout/bytes a
   assert.equal(seen.options.maxBytes, ATTACH_COMMAND_MAX_BYTES)
   assert.equal(result.ok, false)
   assert.equal(result.code, 1)
+  assert.equal(attempts, 1, 'a generic failure is not retried through a login shell')
   assert.ok(result.detail.includes('<redacted>'))
   assert.ok(!result.detail.includes(NEW_TOKEN), 'failed command diagnostics are redacted')
   assert.ok(!safeCommandDetail(`url=http://127.0.0.1:3080/?token=${NEW_TOKEN}`).includes(NEW_TOKEN))
@@ -103,6 +106,75 @@ test('runRemoteCommand: a timed-out exec is reported as a failure, not as empty 
   assert.equal(result.timedOut, true)
   assert.ok(ATTACH_COMMAND_TIMEOUT_MS > 0)
   assert.ok(ATTACH_COMMAND_MAX_LENGTH >= 256)
+})
+
+test('runRemoteCommand: missing executable or container wrapper failure retries once through bash -lc', async () => {
+  const calls = []
+  const ssh = new FakeSsh({
+    exec: async (command, options) => {
+      calls.push({ command, options })
+      if (calls.length === 1) {
+        return {
+          code: 3,
+          signal: null,
+          stdout: '',
+          stderr: 'ERROR: 当前在容器内（qcc-ai.sif），dsh_web 不可用。',
+          timedOut: false,
+        }
+      }
+      return {
+        code: 0,
+        signal: null,
+        stdout: `${jsonLine(`http://127.0.0.1:3080/?token=${NEW_TOKEN}`, 4321)}\n`,
+        stderr: '',
+        timedOut: false,
+      }
+    },
+  })
+  await ssh.connect()
+  const result = await runRemoteCommand(ssh, `'/mnt/scripts/dsh_web' url --json`, { timeoutMs: 1234 })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].command, `'/mnt/scripts/dsh_web' url --json`)
+  assert.ok(calls[1].command.startsWith('bash -lc '), 'fallback goes through a login shell')
+  assert.ok(calls[1].command.includes('/mnt/scripts/dsh_web') && calls[1].command.includes('url --json'))
+  assert.equal(calls[1].options.timeoutMs, 1234)
+  assert.equal(result.ok, true)
+  assert.equal(result.loginShell, true)
+  assert.equal(result.code, 0)
+})
+
+test('runRemoteCommand: when both direct and login-shell attempts fail, diagnostics stay redacted and name both attempts', async () => {
+  const calls = []
+  const ssh = new FakeSsh({
+    exec: async (command) => {
+      calls.push(command)
+      if (calls.length === 1) {
+        return {
+          code: 127,
+          signal: null,
+          stdout: `token=${OLD_TOKEN}`,
+          stderr: `command not found token=${OLD_TOKEN}`,
+          timedOut: false,
+        }
+      }
+      return {
+        code: 127,
+        signal: null,
+        stdout: '',
+        stderr: `bash: dsh_web: command not found token=${NEW_TOKEN}`,
+        timedOut: false,
+      }
+    },
+  })
+  await ssh.connect()
+  const result = await runRemoteCommand(ssh, 'dsh_web url --json')
+  assert.equal(calls.length, 2)
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 127)
+  assert.ok(result.detail.includes('direct [127]:'))
+  assert.ok(result.detail.includes('login-shell [127]:'))
+  assert.ok(!result.detail.includes(OLD_TOKEN))
+  assert.ok(!result.detail.includes(NEW_TOKEN))
 })
 
 /** A service whose SSH exec answers the attach/restart/stop commands from a mutable script state. */

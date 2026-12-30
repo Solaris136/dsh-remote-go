@@ -71,12 +71,25 @@ function layoutGuestGrips(entry: MaybeCarrier) {
     entry.caption && Number.isFinite(entry.caption.height) ? entry.caption.height : CAPTION_FALLBACK_HEIGHT
   const base = entry.grip
   const gaps = Array.isArray(entry.dragGaps) ? entry.dragGaps : null
+  // Guest geometry is in CSS pixels inside the zoomable DSH shell body. layout CSS width is `clientWidth`; a
+  // `getBoundingClientRect().width` includes the shell body zoom and would scale the strips a second time.
+  // Fall back to the rect only when a test document has no layout clientWidth.
+  const viewWidth =
+    entry.view && typeof entry.view.clientWidth === 'number' && entry.view.clientWidth > 0
+      ? entry.view.clientWidth
+      : entry.view && typeof entry.view.getBoundingClientRect === 'function'
+        ? entry.view.getBoundingClientRect().width
+        : 0
+  const guestWidth = typeof entry.viewportWidth === 'number' && entry.viewportWidth > 0 ? entry.viewportWidth : 0
+  const scale = viewWidth > 0 && guestWidth > 0 ? viewWidth / guestWidth : 1
   const strips: { left: number; right: number }[] = []
   if (gaps !== null) {
-    for (const gap of gaps) strips.push(gap)
+    for (const gap of gaps) strips.push({ left: Math.round(gap.left * scale), right: Math.round(gap.right * scale) })
   } else {
     const knownLeft =
-      typeof entry.headerLeft === 'number' && Number.isFinite(entry.headerLeft) ? Math.round(entry.headerLeft) : null
+      typeof entry.headerLeft === 'number' && Number.isFinite(entry.headerLeft)
+        ? Math.round(entry.headerLeft * scale)
+        : null
     const left = CAPTION_GRIP_LEFT
     // Without gap reports the strip still stops before a known conversation header, so its controls stay clickable.
     if (knownLeft === null || knownLeft > left) strips.push({ left, right: knownLeft === null ? 0 : knownLeft })
@@ -114,10 +127,13 @@ function applyGuestSidebar(
   start?: unknown,
   headerLeft?: unknown,
   dragGaps?: unknown,
+  viewportWidth?: unknown,
 ) {
   if (entry === null || entry === undefined) return
   entry.sidebarCollapsed = collapsed === true ? true : collapsed === false ? false : null
   entry.sidebarStart = typeof start === 'string' ? start : ''
+  entry.viewportWidth =
+    typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : null
   entry.headerLeft =
     typeof headerLeft === 'number' && Number.isFinite(headerLeft) && headerLeft >= 0 ? Math.round(headerLeft) : null
   entry.dragGaps = safeDragGaps(dragGaps)
@@ -207,6 +223,7 @@ function mountSidebarMirror(win: Window): unknown {
     }
     var current = function (): GuestSidebarReport {
       var state: GuestSidebarReport = { collapsed: read(), start: readStart() }
+      if (typeof win.innerWidth === 'number' && win.innerWidth > 0) state.viewportWidth = Math.round(win.innerWidth)
       var headerLeft = readHeaderLeft()
       if (headerLeft !== null) state.headerLeft = headerLeft
       var gaps = readDragGaps()
@@ -220,6 +237,7 @@ function mountSidebarMirror(win: Window): unknown {
         last !== null &&
         state.collapsed === last.collapsed &&
         state.start === last.start &&
+        state.viewportWidth === last.viewportWidth &&
         state.headerLeft === last.headerLeft &&
         JSON.stringify(state.dragGaps) === JSON.stringify(last.dragGaps)
       )
@@ -228,29 +246,83 @@ function mountSidebarMirror(win: Window): unknown {
       var queue = win.__drgBridgeQueue
       if (!queue || typeof queue.push !== 'function') queue = []
       var intent: GuestIntentLike = { action: 'caption-sidebar', collapsed: state.collapsed, start: state.start }
+      if (state.viewportWidth !== undefined) intent.viewportWidth = state.viewportWidth
       if (state.headerLeft !== undefined) intent.headerLeft = state.headerLeft
       if (state.dragGaps !== undefined) intent.dragGaps = state.dragGaps
       queue.push(intent)
       win.__drgBridgeQueue = queue
     }
+    var reportTimer: number | null = null
+    var scheduleReport = function () {
+      if (reportTimer !== null && typeof win.clearTimeout === 'function') win.clearTimeout(reportTimer)
+      if (typeof win.setTimeout !== 'function') {
+        report()
+        return
+      }
+      reportTimer = win.setTimeout(function () {
+        reportTimer = null
+        report()
+      }, 120)
+    }
     if (typeof win.MutationObserver === 'function') {
-      new win.MutationObserver(report).observe(doc.documentElement, {
+      new win.MutationObserver(scheduleReport).observe(doc.documentElement, {
         attributes: true,
         attributeFilter: ['data-sidebar-collapsed'],
         subtree: true,
       })
     }
     if (typeof win.addEventListener === 'function') win.addEventListener('resize', report)
+    var headerObserver: MutationObserver | null = null
+    var observedHeader: Element | null = null
+    var headerResize: ResizeObserver | null = null
+    var observeHeader = function (node: Element) {
+      if (typeof win.MutationObserver === 'function') {
+        try {
+          if (headerObserver === null) headerObserver = new win.MutationObserver(scheduleReport)
+          else headerObserver.disconnect()
+          headerObserver.observe(node, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: [
+              'class',
+              'style',
+              'data-dsh-header-visibility',
+              'data-dsh-view-tabs-taken',
+              'data-dsh-claude-holds',
+            ],
+          })
+        } catch (_error) {
+          // swallow-ok: the 800 ms header poll and resize path still refresh the strip geometry
+        }
+      }
+      if (headerResize !== null) {
+        try {
+          headerResize.disconnect()
+          headerResize.observe(node)
+        } catch (_error) {
+          // swallow-ok: ResizeObserver may reject a detached header; the next poll rebinds
+        }
+      }
+    }
+    var watchHeader = function () {
+      var node = doc.querySelector('header[data-window-drag]')
+      if (node === null || node === observedHeader) return
+      observedHeader = node
+      observeHeader(node)
+      scheduleReport()
+    }
     var ResizeObserverCtor = win.ResizeObserver
     if (typeof ResizeObserverCtor === 'function') {
       try {
-        new ResizeObserverCtor(report).observe(doc.documentElement)
-        var headerNode = doc.querySelector('header[data-window-drag]')
-        if (headerNode) new ResizeObserverCtor(report).observe(headerNode)
+        headerResize = new ResizeObserverCtor(scheduleReport)
+        headerResize.observe(doc.documentElement)
       } catch (_error) {
-        // swallow-ok: the resize listener and intent poll still refresh the strip geometry
+        // swallow-ok: the resize listener and header observer still refresh the strip geometry
       }
     }
+    watchHeader()
+    if (typeof win.setInterval === 'function') win.setInterval(watchHeader, 800)
     if (typeof win.setTimeout === 'function') win.setTimeout(report, 300)
     report()
     return current()
@@ -271,7 +343,9 @@ const GUEST_TOPBAR_CSS = [
   // a hover-driven --dsh-header-controls-opacity variable (data-dsh-header-visibility=hidden). In the
   // lifted Windows caption band the view tabs must stay visible without hovering the header.
   '--dsh-header-controls-opacity:1!important;',
-  'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
+  // Keep the remote conversation header in the content row below the host titlebar: the native Windows DSH
+  // layout has the app menu / window controls in the top caption row and the logo/title/tabs in the next row.
+  'margin-top:0!important;',
   'height:var(--dsh-windows-titlebar-height)!important;',
   'min-height:0!important;',
   'padding:0 148px 0 20px!important;',
@@ -282,7 +356,7 @@ const GUEST_TOPBAR_CSS = [
   '}',
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs],',
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs]{',
-  'opacity:1!important;visibility:visible!important;display:flex!important;pointer-events:auto!important;',
+  'opacity:1!important;visibility:visible!important;display:flex!important;',
   '}',
   // The center column clips its rounded box and starts below the frame titlebar padding: let the lifted
   // header paint and receive clicks above that band without moving the sidebar below it.
@@ -293,13 +367,20 @@ const GUEST_TOPBAR_CSS = [
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>[data-conversation-header-leading]{',
   'flex:none!important;margin:0!important;',
   '}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>div:not([data-conversation-header-leading]):not(:has(>[data-conversation-tabs])){',
+  // Both DSH's direct-tabs layout and the claude-style wrapper (titleRow + [data-dsh-view-tabs])
+  // are flex children of the header; the wrapper must be flexible while the title row takes the
+  // remaining width and the tabs keep their intrinsic width instead of squeezing the title to zero.
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>div:not([data-conversation-header-leading]){',
   'flex:1 1 auto!important;min-width:0!important;min-height:0!important;margin:0!important;',
-  'padding-inline-start:0!important;display:flex!important;align-items:center!important;gap:10px!important;',
+  'padding-inline-start:0!important;display:flex!important;align-items:center!important;gap:10px!important;flex-wrap:nowrap!important;',
   '}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>div:has(>[data-conversation-tabs]){',
-  'flex:0 1 auto!important;width:auto!important;max-width:60%!important;min-width:0!important;margin:0!important;padding:0!important;',
-  'align-items:center!important;flex-wrap:nowrap!important;',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_titleRow"]{',
+  'flex:1 1 auto!important;width:auto!important;min-width:0!important;margin:0!important;',
+  '}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs],',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_tabs"]{',
+  'flex:0 0 auto!important;width:auto!important;min-width:0!important;margin:0!important;padding:0!important;',
+  'min-height:0!important;align-items:center!important;flex-wrap:nowrap!important;',
   '}',
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs]{',
   'flex-wrap:nowrap!important;min-height:0!important;align-items:center!important;gap:20px!important;',
@@ -322,6 +403,7 @@ async function installSidebarMirror(entry: MaybeCarrier): Promise<boolean> {
     typeof state.start === 'string' ? state.start : '',
     state.headerLeft,
     state.dragGaps,
+    state.viewportWidth,
   )
   return true
 }

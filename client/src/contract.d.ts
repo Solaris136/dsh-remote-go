@@ -374,6 +374,8 @@ interface CarrierEntry {
   uiStateSavePromise?: Promise<unknown> | null
   uiStateRestoring?: boolean
   uiStateReloads?: number
+  /** Guest document innerWidth in CSS pixels, used to map guest geometry into host CSS coordinates. */
+  viewportWidth?: number | null
   /** Left edge of the guest's conversation header: where the native drag strip must stop. */
   headerLeft?: number | null
   /** Safe top-band intervals reported by the guest; null keeps the legacy full-width strip. */
@@ -451,6 +453,7 @@ interface GuestIntentLike {
   body?: unknown
   system?: unknown
   granted?: unknown
+  viewportWidth?: unknown
   headerLeft?: unknown
   dragGaps?: unknown
   active?: unknown
@@ -484,6 +487,7 @@ interface DragGap {
 type GuestSidebarReport = {
   collapsed: unknown
   start?: unknown
+  viewportWidth?: number | null
   headerLeft?: number | null
   dragGaps?: DragGap[] | null
 }

@@ -3930,13 +3930,15 @@ test('the desktop caption lifts the conversation header into the top band withou
     assert.ok(topbar, 'the guest layout script must be injected')
     for (const rule of [
       'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
+      'margin-top:0!important;',
       'height:var(--dsh-windows-titlebar-height)!important;',
       'position:relative!important;z-index:2!important;',
       'padding:0 148px 0 20px!important;',
       '--dsh-header-controls-opacity:1!important;',
       '[data-dsh-view-tabs],',
-      'opacity:1!important;visibility:visible!important;display:flex!important;pointer-events:auto!important;',
+      'opacity:1!important;visibility:visible!important;display:flex!important;',
+      '_titleRow',
+      'flex:0 0 auto!important;width:auto!important;',
       '[class*=',
       '_centerCol',
       'overflow:visible!important;',
@@ -4511,6 +4513,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
       action: 'caption-sidebar',
       collapsed: false,
       start: '48px',
+      viewportWidth: 1440,
       headerLeft: 296,
       dragGaps: [
         { left: 84, right: 400 },
@@ -4563,6 +4566,57 @@ test('the desktop carrier lays native drag strips over reported gaps and stops b
     assert.equal(grips[1].style.width, '200px')
     assert.match(grips[1].style.cssText, /app-region:drag/)
     assert.equal(grips[1].style.height, '40px')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('native drag strips scale guest-reported geometry into host CSS pixels', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  const takeScript = local.carrier.intentsScript()
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const root = carrierRoot(doc)
+    const view = carrierView(root)
+    // A zoomed host shell reports a physically wider bounding rect, but its CSS layout width matches the guest's
+    // innerWidth (both are in CSS pixels before zoom); using the bounding rect would scale the strips twice.
+    view.clientWidth = 1000
+    view.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      width: 1100,
+      height: 44,
+      top: 0,
+      right: 1100,
+      bottom: 44,
+      left: 0,
+    })
+    guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) {
+        return {
+          collapsed: false,
+          start: '48px',
+          viewportWidth: 1000,
+          headerLeft: 296,
+          dragGaps: [
+            { left: 84, right: 296 },
+            { left: 500, right: 700 },
+          ],
+        }
+      }
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code === takeScript) return []
+      return 'ok'
+    })
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    await settle(60)
+    const grips = root.children.filter((node) => node.className === 'drg-carrier-grip')
+    assert.equal(grips.length, 2)
+    assert.equal(grips[0].style.left, '84px')
+    assert.equal(grips[0].style.width, '212px')
+    assert.equal(grips[1].style.left, '500px')
+    assert.equal(grips[1].style.width, '200px')
   } finally {
     await local.carrier.close()
   }
@@ -4916,7 +4970,7 @@ test('the desktop caption lifts the conversation header into the top band withou
     assert.ok(topbar, 'the guest layout script must be injected')
     for (const rule of [
       'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
+      'margin-top:0!important;',
       'height:var(--dsh-windows-titlebar-height)!important;',
       'position:relative!important;z-index:2!important;',
       'padding:0 148px 0 20px!important;',
@@ -4998,6 +5052,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
       action: 'caption-sidebar',
       collapsed: false,
       start: '48px',
+      viewportWidth: 1440,
       headerLeft: 296,
       dragGaps: [
         { left: 84, right: 400 },
