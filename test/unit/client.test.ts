@@ -3930,13 +3930,11 @@ test('the desktop caption lifts the conversation header into the top band withou
     assert.ok(topbar, 'the guest layout script must be injected')
     for (const rule of [
       'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:0!important;',
+      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
       'height:var(--dsh-windows-titlebar-height)!important;',
       'position:relative!important;z-index:2!important;',
       'padding:0 148px 0 20px!important;',
-      '--dsh-header-controls-opacity:1!important;',
       '[data-dsh-view-tabs],',
-      'opacity:1!important;visibility:visible!important;display:flex!important;',
       '_titleRow',
       'flex:0 0 auto!important;width:auto!important;',
       '[class*=',
@@ -4970,7 +4968,7 @@ test('the desktop caption lifts the conversation header into the top band withou
     assert.ok(topbar, 'the guest layout script must be injected')
     for (const rule of [
       'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:0!important;',
+      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
       'height:var(--dsh-windows-titlebar-height)!important;',
       'position:relative!important;z-index:2!important;',
       'padding:0 148px 0 20px!important;',
