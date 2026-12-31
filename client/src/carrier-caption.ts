@@ -204,10 +204,32 @@ function mountSidebarMirror(win: Window): unknown {
         var step = 4
         var selector =
           'button,a,input,textarea,select,summary,label,[role="button"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="switch"],[contenteditable="true"],[tabindex]'
+        // Reserve the whole topbar control region even while it is hidden (opacity 0 / pointer-events none):
+        // the host updates its drag strips on a slower poll, so a strip left over the tabs would swallow the
+        // click that first reveals them.
+        var reserved: { left: number; right: number }[] = []
+        var controls = doc.querySelectorAll('[data-dsh-view-tabs],[class*="_headerUtilities"]')
+        for (var c = 0; c < controls.length; c += 1) {
+          var control = controls[c]
+          if (control === null || control === undefined || typeof control.getBoundingClientRect !== 'function') continue
+          var box = control.getBoundingClientRect()
+          if (!box || !isFinite(box.left) || !isFinite(box.right)) continue
+          if (box.width <= 0 || box.height <= 0) continue
+          if (box.bottom <= 0 || box.top >= readBandHeight()) continue
+          reserved.push({ left: box.left, right: box.right })
+        }
+        var inReserved = function (point: number) {
+          for (var r = 0; r < reserved.length; r += 1) {
+            if (point >= reserved[r].left && point <= reserved[r].right) return true
+          }
+          return false
+        }
         for (var x = leftEdge; x < rightEdge; x += step) {
-          var el = doc.elementFromPoint(Math.min(rightEdge - 1, x + step / 2), y)
+          var probe = Math.min(rightEdge - 1, x + step / 2)
+          var el = doc.elementFromPoint(probe, y)
           var blocked =
-            el !== null && el !== undefined && typeof el.closest === 'function' && el.closest(selector) !== null
+            inReserved(probe) ||
+            (el !== null && el !== undefined && typeof el.closest === 'function' && el.closest(selector) !== null)
           if (!blocked) {
             if (start === null) start = x
           } else if (start !== null) {
@@ -221,7 +243,26 @@ function mountSidebarMirror(win: Window): unknown {
         return null
       }
     }
+    /** Keep the fixed view tabs just left of the fixed header utilities (native caption-band geometry). */
+    var syncTopbarLayout = function () {
+      try {
+        if (!doc.documentElement || typeof win.innerWidth !== 'number' || win.innerWidth <= 0) return
+        var right = 156
+        var utilities = doc.querySelector('[class*="_headerUtilities"]')
+        if (utilities && typeof utilities.getBoundingClientRect === 'function') {
+          var box = utilities.getBoundingClientRect()
+          if (box && box.width > 1 && box.height > 1 && isFinite(box.left)) {
+            var computed = Math.round(win.innerWidth - box.left + 8)
+            if (computed > right) right = computed
+          }
+        }
+        doc.documentElement.style.setProperty('--drg-view-tabs-right', right + 'px')
+      } catch (_error) {
+        // swallow-ok: the CSS default keeps the tabs clear of the host window controls
+      }
+    }
     var current = function (): GuestSidebarReport {
+      syncTopbarLayout()
       var state: GuestSidebarReport = { collapsed: read(), start: readStart() }
       if (typeof win.innerWidth === 'number' && win.innerWidth > 0) state.viewportWidth = Math.round(win.innerWidth)
       var headerLeft = readHeaderLeft()
@@ -322,7 +363,11 @@ function mountSidebarMirror(win: Window): unknown {
       }
     }
     watchHeader()
-    if (typeof win.setInterval === 'function') win.setInterval(watchHeader, 800)
+    if (typeof win.setInterval === 'function')
+      win.setInterval(function () {
+        watchHeader()
+        syncTopbarLayout()
+      }, 800)
     if (typeof win.setTimeout === 'function') win.setTimeout(report, 300)
     report()
     return current()
@@ -370,13 +415,28 @@ const GUEST_TOPBAR_CSS = [
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_titleRow"]{',
   'flex:1 1 auto!important;width:auto!important;min-width:0!important;margin:0!important;',
   '}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs],',
+  // Anchor the view tabs and header utilities to the viewport's right edge, like claude-style's native caption
+  // band. Keeping them inside the shrinking center column made an opened right sidebar push the tabs left.
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs]{',
+  'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,264px)!important;',
+  'top:calc(var(--dsh-windows-titlebar-height) / 2)!important;transform:translateY(-50%)!important;',
+  'flex:0 0 auto!important;width:auto!important;min-width:0!important;margin:0!important;padding:0!important;',
+  'min-height:0!important;align-items:center!important;flex-wrap:nowrap!important;justify-content:flex-end!important;gap:8px!important;',
+  'pointer-events:none!important;',
+  '}',
+  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_headerUtilities"]{',
+  'position:fixed!important;z-index:3!important;right:148px!important;',
+  'top:calc(var(--dsh-windows-titlebar-height) / 2)!important;transform:translateY(-50%)!important;',
+  'flex:0 0 auto!important;margin:0!important;padding:0!important;align-items:center!important;',
+  '}',
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_tabs"]{',
   'flex:0 0 auto!important;width:auto!important;min-width:0!important;margin:0!important;padding:0!important;',
   'min-height:0!important;align-items:center!important;flex-wrap:nowrap!important;',
   '}',
+  // Keep claude-style's compact 6px tab rhythm; 20px made the right-hand tabs look crowded and pushed them
+  // far from the native alignment.
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs]{',
-  'flex-wrap:nowrap!important;min-height:0!important;align-items:center!important;gap:20px!important;',
+  'flex-wrap:nowrap!important;min-height:0!important;align-items:center!important;gap:6px!important;',
   '}',
   'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs] button{',
   'white-space:nowrap!important;',
@@ -430,9 +490,10 @@ async function applyGuestCaption(entry: MaybeCarrier): Promise<boolean> {
     GUEST_TOPBAR_STYLE_ID +
     '");if(!style){style=doc.createElement("style");style.id="' +
     GUEST_TOPBAR_STYLE_ID +
-    '";style.textContent=' +
+    '";(doc.head||root).appendChild(style);}' +
+    'style.textContent=' +
     JSON.stringify(GUEST_TOPBAR_CSS) +
-    ';(doc.head||root).appendChild(style);}' +
+    ';' +
     'return "ok"})()'
   return (await runGuestScript(entry, source, '')) === 'ok'
 }

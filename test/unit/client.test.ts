@@ -3934,7 +3934,9 @@ test('the desktop caption lifts the conversation header into the top band withou
       'height:var(--dsh-windows-titlebar-height)!important;',
       'position:relative!important;z-index:2!important;',
       'padding:0 148px 0 20px!important;',
-      '[data-dsh-view-tabs],',
+      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,264px)!important;',
+      'gap:6px!important;',
+      '[data-dsh-view-tabs]{',
       'header[data-dsh-header-visibility=',
       '[data-dsh-view-tabs] *{',
       'pointer-events:none!important;',
@@ -4482,11 +4484,30 @@ test('the guest mirror reports header geometry and the native grips only cover g
   const blocked = {
     closest: (selector) => (selector.includes('button') ? blocked : null),
   }
-  const documentElement = { getAttribute: () => 'false' }
+  const cssVars: Record<string, string> = {}
+  const documentElement = {
+    getAttribute: () => 'false',
+    style: {
+      setProperty: (name: string, value: string) => {
+        cssVars[name] = value
+      },
+    },
+  }
+  const tabs = {
+    getBoundingClientRect: () => ({ left: 800, right: 1100, top: 3, bottom: 29, width: 300, height: 26 }),
+  }
+  const utilities = {
+    getBoundingClientRect: () => ({ left: 1140, right: 1292, top: 6, bottom: 34, width: 152, height: 28 }),
+  }
   const guestWindow = {
     document: {
       documentElement,
-      querySelector: (selector) => (selector === 'header[data-window-drag]' ? header : null),
+      querySelector: (selector) => {
+        if (selector === 'header[data-window-drag]') return header
+        if (selector.includes('_headerUtilities')) return utilities
+        return null
+      },
+      querySelectorAll: (selector) => (selector.includes('[data-dsh-view-tabs]') ? [tabs] : []),
       elementFromPoint: (x) => (x >= 400 && x < 600 ? blocked : null),
     },
     innerWidth: 1440,
@@ -4507,8 +4528,10 @@ test('the guest mirror reports header geometry and the native grips only cover g
   assert.equal(installed.headerLeft, 296, 'the header left edge is measured, not hard-coded')
   assert.deepEqual(installed.dragGaps, [
     { left: 84, right: 400 },
-    { left: 600, right: 1300 },
+    { left: 600, right: 800 },
+    { left: 1100, right: 1300 },
   ])
+  assert.equal(cssVars['--drg-view-tabs-right'], '308px', 'tabs sit 8px left of the fixed header utilities')
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',
@@ -4518,7 +4541,8 @@ test('the guest mirror reports header geometry and the native grips only cover g
       headerLeft: 296,
       dragGaps: [
         { left: 84, right: 400 },
-        { left: 600, right: 1300 },
+        { left: 600, right: 800 },
+        { left: 1100, right: 1300 },
       ],
     },
   ])
@@ -4975,6 +4999,8 @@ test('the desktop caption lifts the conversation header into the top band withou
       'height:var(--dsh-windows-titlebar-height)!important;',
       'position:relative!important;z-index:2!important;',
       'padding:0 148px 0 20px!important;',
+      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,264px)!important;',
+      'gap:6px!important;',
       '[class*=\\"_centerCol\\"]:has(header[data-window-drag]){overflow:visible!important;}',
     ]) {
       assert.ok(topbar.includes(rule), 'missing topbar rule: ' + rule)
@@ -5021,11 +5047,30 @@ test('the guest mirror reports header geometry and the native grips only cover g
   const blocked = {
     closest: (selector) => (selector.includes('button') ? blocked : null),
   }
-  const documentElement = { getAttribute: () => 'false' }
+  const cssVars: Record<string, string> = {}
+  const documentElement = {
+    getAttribute: () => 'false',
+    style: {
+      setProperty: (name: string, value: string) => {
+        cssVars[name] = value
+      },
+    },
+  }
+  const tabs = {
+    getBoundingClientRect: () => ({ left: 800, right: 1100, top: 3, bottom: 29, width: 300, height: 26 }),
+  }
+  const utilities = {
+    getBoundingClientRect: () => ({ left: 1140, right: 1292, top: 6, bottom: 34, width: 152, height: 28 }),
+  }
   const guestWindow = {
     document: {
       documentElement,
-      querySelector: (selector) => (selector === 'header[data-window-drag]' ? header : null),
+      querySelector: (selector) => {
+        if (selector === 'header[data-window-drag]') return header
+        if (selector.includes('_headerUtilities')) return utilities
+        return null
+      },
+      querySelectorAll: (selector) => (selector.includes('[data-dsh-view-tabs]') ? [tabs] : []),
       elementFromPoint: (x) => (x >= 400 && x < 600 ? blocked : null),
     },
     innerWidth: 1440,
@@ -5046,8 +5091,10 @@ test('the guest mirror reports header geometry and the native grips only cover g
   assert.equal(installed.headerLeft, 296, 'the header left edge is measured, not hard-coded')
   assert.deepEqual(installed.dragGaps, [
     { left: 84, right: 400 },
-    { left: 600, right: 1300 },
+    { left: 600, right: 800 },
+    { left: 1100, right: 1300 },
   ])
+  assert.equal(cssVars['--drg-view-tabs-right'], '308px', 'tabs sit 8px left of the fixed header utilities')
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',
@@ -5057,7 +5104,8 @@ test('the guest mirror reports header geometry and the native grips only cover g
       headerLeft: 296,
       dragGaps: [
         { left: 84, right: 400 },
-        { left: 600, right: 1300 },
+        { left: 600, right: 800 },
+        { left: 1100, right: 1300 },
       ],
     },
   ])
