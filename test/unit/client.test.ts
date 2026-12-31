@@ -4515,6 +4515,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
     ResizeObserver: FakeResizeObserver,
     addEventListener() {},
     getComputedStyle: () => ({
+      zoom: 1.1,
       getPropertyValue: (name) => {
         if (name === '--dsh-windows-titlebar-height') return '40px'
         if (name === '--dsh-windows-menu-start') return '48px'
@@ -4531,7 +4532,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
     { left: 600, right: 800 },
     { left: 1100, right: 1300 },
   ])
-  assert.equal(cssVars['--drg-view-tabs-right'], '308px', 'tabs sit 8px left of the fixed header utilities')
+  assert.equal(cssVars['--drg-view-tabs-right'], '280px', 'the 8px gap is corrected for a zoomed guest body')
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',
@@ -5078,6 +5079,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
     ResizeObserver: FakeResizeObserver,
     addEventListener() {},
     getComputedStyle: () => ({
+      zoom: 1.1,
       getPropertyValue: (name) => {
         if (name === '--dsh-windows-titlebar-height') return '40px'
         if (name === '--dsh-windows-menu-start') return '48px'
@@ -5094,7 +5096,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
     { left: 600, right: 800 },
     { left: 1100, right: 1300 },
   ])
-  assert.equal(cssVars['--drg-view-tabs-right'], '308px', 'tabs sit 8px left of the fixed header utilities')
+  assert.equal(cssVars['--drg-view-tabs-right'], '280px', 'the 8px gap is corrected for a zoomed guest body')
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',

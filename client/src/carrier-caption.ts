@@ -248,11 +248,18 @@ function mountSidebarMirror(win: Window): unknown {
       try {
         if (!doc.documentElement || typeof win.innerWidth !== 'number' || win.innerWidth <= 0) return
         var right = 156
+        // claude-style can zoom the guest body: bounding rects are in zoomed pixels, while a CSS `right` inset is
+        // laid out before zoom. Convert back so the 8px gap stays 8px with or without page zoom.
+        var zoom = 1
+        if (typeof win.getComputedStyle === 'function') {
+          var zoomed = parseFloat(win.getComputedStyle(doc.body || doc.documentElement).zoom)
+          if (isFinite(zoomed) && zoomed > 0) zoom = zoomed
+        }
         var utilities = doc.querySelector('[class*="_headerUtilities"]')
         if (utilities && typeof utilities.getBoundingClientRect === 'function') {
           var box = utilities.getBoundingClientRect()
           if (box && box.width > 1 && box.height > 1 && isFinite(box.left)) {
-            var computed = Math.round(win.innerWidth - box.left + 8)
+            var computed = Math.round((win.innerWidth - box.left + 8) / zoom)
             if (computed > right) right = computed
           }
         }
