@@ -4,6 +4,10 @@ interface PluginCtx {
   locale: PluginLocale
   slots: PluginSlots
   get(name: string): PluginWorkspace | null | undefined
+  /** Cordis optional-service injection; absent in older hosts and the test apply harness. */
+  inject?(deps: string[], callback: (scope: PluginCtx) => void): unknown
+  /** Present inside an `inject(['shortcuts'], …)` scope. */
+  shortcuts?: CarrierShortcutService
 }
 interface PluginLocale {
   register(namespace: string, dictionaries: Dictionaries): unknown
@@ -25,6 +29,143 @@ interface SlotOptions {
 interface PluginWorkspace {
   pickDirectory?: () => unknown
 }
+/**
+ * Remote hosts whose latest `/state` snapshot is known. `profile` is null when the Host reports none
+ * (older Host or a host that has not connected yet); an absent key means no snapshot was read yet.
+ */
+const carrierRemoteProfiles: Record<string, string | null> = {}
+let carrierProfilesPending = false
+/** Remember every host's remote profile from one `/state` snapshot. */
+function rememberCarrierHostProfiles(state: unknown) {
+  if (!state || typeof state !== 'object') return
+  const hosts = (state as { hosts?: unknown }).hosts
+  if (!Array.isArray(hosts)) return
+  for (const host of hosts) {
+    if (!host || typeof host !== 'object') continue
+    const record = host as { id?: unknown; remote?: { profile?: unknown } | null }
+    if (typeof record.id !== 'string' || record.id === '') continue
+    const profile = record.remote && typeof record.remote.profile === 'string' ? record.remote.profile : null
+    carrierRemoteProfiles[record.id] = profile
+  }
+}
+/** Read the latest host profiles in the background; a missing/failed request leaves the cache unchanged. */
+function refreshCarrierRemoteProfiles() {
+  if (carrierProfilesPending || typeof api === 'undefined' || !api || typeof api.getState !== 'function') return
+  carrierProfilesPending = true
+  try {
+    api.getState().then(
+      (state: StateView) => {
+        carrierProfilesPending = false
+        rememberCarrierHostProfiles(state)
+      },
+      () => {
+        carrierProfilesPending = false
+      },
+    )
+  } catch (_error) {
+    carrierProfilesPending = false
+  }
+}
+/** `browser.new` is registered by `dsh-client-ui-sidebar-browser`, which the Web runtime does not load.
+ * Unknown profiles keep the legacy desktop→web translation so a Host without `/state` does not regress. */
+function remoteAllowsBrowserNew(hostId: string): boolean {
+  if (!Object.prototype.hasOwnProperty.call(carrierRemoteProfiles, hostId)) return true
+  return carrierRemoteProfiles[hostId] === 'desktop'
+}
+/** The local shortcuts registry feeds the desktop shell's capture table (`keys`). The two browser chords
+ * below have no DSH 0.4 command yet, so they are registered only while a remote desktop guest owns the
+ * keyboard: the shell then captures them and our `webview` relay delivers them to the remote page. On the
+ * local page (or with a local dialog/input focused) the registrations are disposed, so local behavior is
+ * unchanged. `register` rejects conflicts with real DSH defaults; such a conflict leaves the chords local. */
+interface CarrierShortcutBinding {
+  code: string
+  modifiers: string[]
+}
+interface CarrierShortcutCommand {
+  id: string
+  label: () => string
+  aliases: string[]
+  defaults: Record<string, CarrierShortcutBinding>
+  regions: string[]
+  modals: string[]
+  resolve: () => { status: 'pass' } | { status: 'handled'; run: () => void }
+}
+interface CarrierShortcutService {
+  register(command: CarrierShortcutCommand): () => void
+}
+let carrierShortcutService: CarrierShortcutService | null = null
+let carrierShortcutDisposers: (() => void)[] = []
+const CARRIER_REMOTE_CHORDS: Array<{ id: string; label: string; chord: CarrierShortcutChord; modifiers: string[] }> = [
+  {
+    id: 'remoteGo.forwardCtrlShiftT',
+    label: 'dsh-remote-go: Ctrl+Shift+T',
+    chord: { code: 'KeyT', ctrl: true, alt: false, shift: true, meta: false },
+    modifiers: ['primary', 'shift'],
+  },
+  {
+    id: 'remoteGo.forwardCtrlTab',
+    label: 'dsh-remote-go: Ctrl+Tab',
+    chord: { code: 'Tab', ctrl: true, alt: false, shift: false, meta: false },
+    modifiers: ['primary'],
+  },
+]
+/** The active remote guest that may receive host-captured chords right now. */
+function carrierRemoteShortcutTarget(): CarrierEntry | null {
+  const entry = shownCarrier()
+  if (entry === null || entry.kind !== 'desktop' || guestView(entry) === null) return null
+  if (entry.remoteFocus !== true) return null
+  return entry
+}
+function disposeCarrierRemoteShortcuts() {
+  const disposers = carrierShortcutDisposers
+  carrierShortcutDisposers = []
+  for (const dispose of disposers) {
+    try {
+      dispose()
+    } catch (_error) {
+      // swallow-ok: the shortcuts service may already be gone during plugin teardown
+    }
+  }
+}
+/** Keep the local capture registrations equal to "a remote desktop guest owns the keyboard". */
+function syncCarrierRemoteShortcuts() {
+  const service = carrierShortcutService
+  const active = service !== null && typeof service.register === 'function' && carrierRemoteShortcutTarget() !== null
+  if (!active) {
+    if (carrierShortcutDisposers.length > 0) disposeCarrierRemoteShortcuts()
+    return
+  }
+  if (carrierShortcutDisposers.length > 0) return
+  const commands: CarrierShortcutCommand[] = CARRIER_REMOTE_CHORDS.map((item): CarrierShortcutCommand => ({
+    id: item.id,
+    label: () => item.label,
+    aliases: [],
+    defaults: { 'desktop:windows': { code: item.chord.code, modifiers: item.modifiers } },
+    regions: ['page', 'editable', 'terminal'],
+    modals: [],
+    resolve: () => {
+      const entry = carrierRemoteShortcutTarget()
+      if (entry === null) return { status: 'pass' }
+      return { status: 'handled', run: () => dispatchCarrierShortcut(entry, item.chord) }
+    },
+  }))
+  try {
+    for (const command of commands) carrierShortcutDisposers.push(service.register(command))
+  } catch (_error) {
+    // A real DSH/plugin binding already owns one of these chords: keep local behavior intact.
+    disposeCarrierRemoteShortcuts()
+  }
+}
+/** Called from the plugin's optional `shortcuts` injection; null uninstalls the registrations. */
+function installCarrierRemoteShortcuts(service: CarrierShortcutService | null | undefined) {
+  carrierShortcutService = service && typeof service.register === 'function' ? service : null
+  if (carrierShortcutService === null) disposeCarrierRemoteShortcuts()
+  else syncCarrierRemoteShortcuts()
+}
+function uninstallCarrierRemoteShortcuts() {
+  carrierShortcutService = null
+  disposeCarrierRemoteShortcuts()
+}
 function apply(ctx: PluginCtx) {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-remote-go: dictionaries')
   const t = ctx.locale.bind(NS)
@@ -32,9 +173,22 @@ function apply(ctx: PluginCtx) {
   ctx.effect(() => {
     const version = readBootVersion()
     if (version) api.reportLocalVersion(version)
-    api.getState().catch(() => {})
+    api.getState().then(
+      (state) => rememberCarrierHostProfiles(state),
+      () => {},
+    )
     return () => {}
   }, 'dsh-remote-go: startup probe')
+  // The desktop shell captures only chords present in the local shortcuts registry, so the remote
+  // forwarding commands are installed while a remote guest owns the keyboard and disposed otherwise.
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['shortcuts'], (scope) => {
+      scope.effect(() => {
+        installCarrierRemoteShortcuts(scope.shortcuts)
+        return () => uninstallCarrierRemoteShortcuts()
+      }, 'dsh-remote-go: remote shortcut capture')
+    })
+  }
   const getLocaleId = () => {
     try {
       const locale = ctx.locale
