@@ -24,12 +24,23 @@ declare global {
     __drgBridgeQueue?: unknown[]
     /** Guest-only: `mountSidebarMirror`'s own idempotence flag. */
     __drgSidebarMirror?: boolean
+    /** Guest-only: session title backfill state (recovered titles, requested ids, observer). */
+    __drgSessionTitles?: {
+      titles: Record<string, string>
+      requested: Record<string, true>
+      applying: boolean
+      observer: MutationObserver | null
+    }
     /** Guest-only: `mountGuestTools`'s installed flag. */
     __drgGuestTools?: boolean
     /** Guest-only: `mountCapabilityBridge`'s installed flag. */
     __drgCapabilityBridge?: boolean
     /** Guest-only: the clipboard receipt slot the desktop carrier answers through. */
     __drgCapabilityReply?: (payload: unknown) => boolean
+    /** Guest-only: focus-side audio gate installed by mountGuestFocus. */
+    __drgFocusGate?: boolean
+    /** Guest-only: host-driven remote focus state for the audio gate. */
+    __drgSetActive?: (active: boolean) => boolean
     /** The guest page's own constructors, read off its window (never the host's). */
     Promise: PromiseConstructor
     URL: typeof URL
@@ -39,6 +50,12 @@ declare global {
     __drgStoragePartition?: string
     /** A global the injected caption script reads off the guest's own `window`. */
     MutationObserver: typeof MutationObserver
+    /** Guest-only: replaced by the capability bridge; optional so a frozen page keeps its own. */
+    Notification?: unknown
+    /** Guest-only: wrapped so service-worker notifications use the same capability bridge. */
+    ServiceWorkerRegistration?: {
+      prototype?: { showNotification?: (title?: unknown, options?: { body?: unknown; tag?: unknown }) => unknown }
+    }
   }
 
   /** `window.__DSH_BOOT__`: only the release identity is read here (see `readBootVersion`). */
@@ -55,6 +72,29 @@ declare global {
   interface DshDesktopBridge {
     protocolVersion?: number
     browser?: DshDesktopBrowser
+    /** Main-process shortcut capture: forwarded only while the active guest is focused. */
+    keyboard?: DshDesktopKeyboard
+  }
+
+  /** One shortcut the DSH desktop main process captured before-input-event for. */
+  interface DshDesktopShortcutInput {
+    kind?: string
+    revision?: string
+    frameName?: string
+    commandId?: string
+    code?: string
+    secondCode?: string
+    control?: boolean
+    alt?: boolean
+    shift?: boolean
+    meta?: boolean
+    repeat?: boolean
+  }
+
+  /** The preload's native-keyboard subscription; it filters embedded inputs by their DOM owner. */
+  interface DshDesktopKeyboard {
+    subscribe(listener: (input: DshDesktopShortcutInput) => void): () => void
+    closeWindow?(revision: string): Promise<void>
   }
 
   /** The lease handed out per remote window; both fields are checked before they are used. */
@@ -67,6 +107,8 @@ declare global {
   interface DshDesktopBrowser {
     acquire(owner: string): Promise<DesktopReservation>
     release(lease: string): Promise<void>
+    /** Main forwards a guest's blocked new-window URL for the lease; a plugin takes it over here. */
+    onOpenRequested?(lease: string, listener: (url: string) => void): () => void
   }
 
   /** The row handle a page carries at `window.__drgHostRow`; `update` reports the install status. */

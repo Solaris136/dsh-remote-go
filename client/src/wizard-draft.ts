@@ -21,6 +21,8 @@ const HOST_LIMITS: Record<string, HostRange> = {
 }
 /** A profile name DSH can boot: one safe path segment, and never `desktop`. */
 const PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+/** The same command bound the Host enforces (`ATTACH_COMMAND_MAX_LENGTH` in `src/constants.ts`). */
+const ATTACH_COMMAND_MAX_LENGTH = 1024
 function isValidProfileName(value: unknown): boolean {
   const text = typeof value === 'string' ? value.trim() : ''
   return text !== '' && PROFILE_PATTERN.test(text) && text.toLowerCase() !== 'desktop'
@@ -62,8 +64,44 @@ interface HostInputBody {
   hostKeyPolicy: string
   stalePolicy: string
   jumpHost?: string
+  remotePort: number
+  localPort: number
+  portMappings: PortMappingView[]
+  attach: {
+    mode: string
+    url: string | null
+    logPath: string | null
+    command: string | null
+    restartCommand: string | null
+    stopCommand: string | null
+  }
   id?: string
   auth?: { type: string; keyPath?: string }
+}
+/** Parse the port-mapping draft text: comma/semicolon/newline separated `remotePort[:localPort]` entries. */
+function parsePortMappingsText(value: unknown): PortMappingView[] | null {
+  const text = String(value ?? '').trim()
+  if (text === '') return []
+  const mappings: PortMappingView[] = []
+  for (const raw of text.split(/[,;\n\r]+/)) {
+    const token = raw.trim()
+    if (token === '') continue
+    const match = /^(\d+)(?::(\d+))?$/.exec(token)
+    if (!match) return null
+    const remotePort = Number(match[1])
+    const localPort = match[2] === undefined ? 0 : Number(match[2])
+    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) return null
+    if (!Number.isInteger(localPort) || localPort < 0 || localPort > 65535) return null
+    mappings.push({ remotePort, localPort })
+  }
+  return mappings
+}
+function formatPortMappings(value: unknown): string {
+  if (!Array.isArray(value)) return ''
+  return value
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => String(item.remotePort) + ':' + String(Number(item.localPort) || 0))
+    .join(', ')
 }
 /** What a save may or may not demand from the draft (an edit that leaves auth alone demands less). */
 interface HostDraftValidationOptions {
@@ -86,6 +124,20 @@ function buildHostInput(draft: HostDraftForm, hostId: string | undefined, includ
       draft.stalePolicy === 'adopt' || draft.stalePolicy === 'stop' || draft.stalePolicy === 'alongside'
         ? draft.stalePolicy
         : 'ask',
+    remotePort: toInt(draft.remotePort, 0),
+    localPort: toInt(draft.localPort, 0),
+    portMappings: parsePortMappingsText(draft.portMappings) || [],
+    attach: {
+      mode:
+        draft.attachMode === 'url' || draft.attachMode === 'log' || draft.attachMode === 'command'
+          ? draft.attachMode
+          : 'launch',
+      url: String(draft.attachUrl || '').trim() || null,
+      logPath: String(draft.attachLogPath || '').trim() || null,
+      command: String(draft.attachCommand || '').trim() || null,
+      restartCommand: String(draft.attachRestartCommand || '').trim() || null,
+      stopCommand: String(draft.attachStopCommand || '').trim() || null,
+    },
   }
   // An explicit empty string clears the jump host; an omitted field keeps the existing value.
   if (!hostId || draft.jumpHostKnown !== false) host.jumpHost = String(draft.jumpHost || '').trim()
@@ -107,6 +159,39 @@ function validateHostDraft(draft: HostDraftForm, options: HostDraftValidationOpt
   if (!address) return fieldError('address', 'wizard.validationAddress')
   if (looksLikeWebAddress(address)) return fieldError('address', 'wizard.validationAddressUrl')
   if (!inRange(draft.port, HOST_LIMITS.defaultPort)) return fieldError('port', 'wizard.validationPort')
+  const remotePort = toInt(draft.remotePort, NaN)
+  if (!Number.isInteger(remotePort) || remotePort < 0 || remotePort > 65535) {
+    return fieldError('remotePort', 'wizard.validationRemotePort')
+  }
+  const localPort = toInt(draft.localPort, NaN)
+  if (!Number.isInteger(localPort) || localPort < 0 || localPort > 65535) {
+    return fieldError('localPort', 'wizard.validationLocalPort')
+  }
+  if (parsePortMappingsText(draft.portMappings) === null) {
+    return fieldError('portMappings', 'wizard.validationPortMappings')
+  }
+  const attachMode =
+    draft.attachMode === 'url' || draft.attachMode === 'log' || draft.attachMode === 'command'
+      ? draft.attachMode
+      : 'launch'
+  if (attachMode === 'url' && String(draft.attachUrl || '').trim() === '') {
+    return fieldError('attachUrl', 'wizard.validationAttachUrl')
+  }
+  if (attachMode === 'log' && String(draft.attachLogPath || '').trim() === '') {
+    return fieldError('attachLogPath', 'wizard.validationAttachLogPath')
+  }
+  if (attachMode === 'command' && String(draft.attachCommand || '').trim() === '') {
+    return fieldError('attachCommand', 'wizard.validationAttachCommand')
+  }
+  if (String(draft.attachCommand || '').trim().length > ATTACH_COMMAND_MAX_LENGTH) {
+    return fieldError('attachCommand', 'wizard.validationAttachCommandLength')
+  }
+  if (String(draft.attachRestartCommand || '').trim().length > ATTACH_COMMAND_MAX_LENGTH) {
+    return fieldError('attachRestartCommand', 'wizard.validationAttachCommandLength')
+  }
+  if (String(draft.attachStopCommand || '').trim().length > ATTACH_COMMAND_MAX_LENGTH) {
+    return fieldError('attachStopCommand', 'wizard.validationAttachCommandLength')
+  }
   if (draft.keepAlive === 'idle' && !inRange(draft.idleMinutes, HOST_LIMITS.idleMinutes)) {
     return fieldError('idleMinutes', 'wizard.validationIdleMinutes')
   }
@@ -161,5 +246,17 @@ function initialDraft(mode: string, host: HostLike | null, settings: SettingsVie
     autoReconnect: editing ? source.autoReconnect !== false : auto.enabled !== false,
     hostKeyPolicy: source.hostKeyPolicy || defaults.hostKeyPolicy || 'first-use',
     stalePolicy: editing ? source.stalePolicy || 'ask' : 'ask',
+    remotePort: typeof source.remotePort === 'number' ? source.remotePort : 0,
+    localPort: typeof source.localPort === 'number' ? source.localPort : 0,
+    portMappings: formatPortMappings(source.portMappings),
+    attachMode:
+      source.attachMode === 'url' || source.attachMode === 'log' || source.attachMode === 'command'
+        ? source.attachMode
+        : 'launch',
+    attachUrl: typeof source.attachUrl === 'string' ? source.attachUrl : '',
+    attachLogPath: typeof source.attachLogPath === 'string' ? source.attachLogPath : '',
+    attachCommand: typeof source.attachCommand === 'string' ? source.attachCommand : '',
+    attachRestartCommand: typeof source.restartCommand === 'string' ? source.restartCommand : '',
+    attachStopCommand: typeof source.stopCommand === 'string' ? source.stopCommand : '',
   }
 }

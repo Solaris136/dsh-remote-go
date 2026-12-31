@@ -47,6 +47,21 @@
           "reason": "The restart body: ownership proof, foreign-conflict prompt, stop/start, registry rewrite, tunnel and verify read the same six slices as the entry point."
         },
         {
+          "file": "src/connect/restart.ts",
+          "function": "resolveRestartTarget",
+          "reason": "Private command-restart helper: re-resolves the target after a configured restart command through resolveAttachWeb/verifyAttachReachable (Secrets, Reporter, Transport) and RemoteDeps, then hands the result back to runCommandRestart."
+        },
+        {
+          "file": "src/connect/restart.ts",
+          "function": "runCommandRestart",
+          "reason": "Private command-restart body: runs the remote command (Transport/Reporter), rebuilds the tunnel, verifies the UI, stores the token (Store/Secrets) and publishes through the effect dispatch (HostState); the configured command replaces the launch-ownership flow."
+        },
+        {
+          "file": "src/connect/stop.ts",
+          "function": "runStopRemote",
+          "reason": "Private stop body shared by the managed ownership stop and the configured stop command: reads Reporter, Secrets, RemoteDeps and Transport, and is entered from the dispatch run hook that owns the HostState transition."
+        },
+        {
           "file": "src/connect/stop.ts",
           "function": "stopRemoteHost",
           "reason": "The explicit stop entry: ctx.init() (Store), the ownership proof (Transport+RemoteDeps) and the dispatch that owns the state write (five slices) together cover all six."

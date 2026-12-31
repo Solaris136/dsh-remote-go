@@ -31,6 +31,8 @@ export interface RemoteProxyOptions {
   resolveHost: (hostId: string) => ProxyTarget | null
   /** Called once per failed upstream connection so the Host can confirm a suspected remote restart. */
   onUpstreamError?: (hostId: string) => void
+  /** Same-origin script tag injected before the remote app bundle so Web carrier UI storage survives origin changes. */
+  uiStateTag?: (hostId: string) => string
   /** Milliseconds the remote may take to accept and answer; defaults to `UPSTREAM_TIMEOUT_MS`. */
   upstreamTimeoutMs?: number
   logger?: ProxyLogger
@@ -98,6 +100,7 @@ export function createRemoteProxy(options: RemoteProxyOptions): RemoteProxy {
       }
     },
     upstreamTimeoutMs,
+    ...(typeof options.uiStateTag === 'function' ? { uiStateTag: options.uiStateTag } : {}),
   }
   const handle = createHttpHandler(runtime)
   const handleUpgrade = createUpgradeHandler(runtime, {

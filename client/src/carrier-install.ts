@@ -20,9 +20,20 @@ async function installGuestTools(entry: MaybeCarrier): Promise<boolean> {
 async function installCapabilityBridge(entry: MaybeCarrier): Promise<boolean> {
   return guestLive(await runGuestScript(entry, CAPABILITY_BRIDGE_SCRIPT, 'error'))
 }
+/** Focus-side audio gate: one install per document, re-applied after every load stop like the row. */
+async function installGuestFocus(entry: MaybeCarrier): Promise<boolean> {
+  return guestLive(await runGuestScript(entry, GUEST_FOCUS_SCRIPT, 'error'))
+}
 /** Hand one bridge answer back to the guest; the desktop carrier has no direct callback, only this eval channel. */
 function replyToGuest(entry: MaybeCarrier, id: unknown, result: { ok?: unknown } | null | undefined) {
-  const payload = JSON.stringify({ id: String(id), ok: Boolean(result && result.ok === true) })
+  const receipt = result && typeof result === 'object' ? (result as Record<string, unknown>) : {}
+  const payload = JSON.stringify({
+    id: String(id),
+    ok: receipt.ok === true,
+    ...(typeof receipt.delivered === 'boolean' ? { delivered: receipt.delivered } : {}),
+    ...(typeof receipt.granted === 'boolean' ? { granted: receipt.granted } : {}),
+    ...(typeof receipt.reason === 'string' ? { reason: receipt.reason } : {}),
+  })
   fireGuestScript(entry, 'window.__drgCapabilityReply && window.__drgCapabilityReply(' + payload + ')')
 }
 /** The row's intent poll: one drain at a time, a 5 s ceiling, so a silent guest cannot block it forever. */

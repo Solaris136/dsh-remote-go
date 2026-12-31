@@ -7,6 +7,7 @@ import type { HostEntry } from '../settings.js'
 import { resolveEffectiveDestination, type ResolvedDestination } from '../ssh-config.js'
 import type { Tunnel } from '../tunnel.js'
 import { isPid } from '../util.js'
+import type { HostStore } from '../store.js'
 import { noteRemoteUnreachable } from '../watchdog.js'
 import { assertStillWanted, assertTransportOpen } from './guards.js'
 import { type ConnectLogWriter } from './guards.js'
@@ -79,8 +80,21 @@ export function captureFingerprint(
   ctx.emitState()
 }
 
-/** Open the loopback tunnel for one remote port; tunnel-level failures feed the liveness confirmation. */
-export async function openTunnelFor(ctx: WatchdogCtx, runtime: HostRuntime, remotePort: number): Promise<Tunnel> {
+/** Whether a listener failure is only this port being taken (the caller may fall back to an OS-picked port). */
+function isAddressInUse(error: unknown): boolean {
+  const record = typeof error === 'object' && error !== null ? (error as { code?: unknown; message?: unknown }) : null
+  if (record && record.code === 'EADDRINUSE') return true
+  return /EADDRINUSE|address already in use/i.test(error instanceof Error ? error.message : String(error ?? ''))
+}
+
+/** Open the loopback tunnel for one remote port; tunnel-level failures feed the liveness confirmation. The host's
+ * remembered `localPort` keeps the UI origin stable across reconnects and restarts; 0 picks once and stores it, and a
+ * conflicting remembered port falls back to an OS-picked one instead of failing the connect. */
+export async function openTunnelFor(
+  ctx: WatchdogCtx & { store?: HostStore },
+  runtime: HostRuntime,
+  remotePort: number,
+): Promise<Tunnel> {
   // Never hand the tunnel factory a missing transport: a listener with no SSH channel would crash the
   // host process on the first connection.
   assertTransportOpen(runtime)
@@ -88,7 +102,31 @@ export async function openTunnelFor(ctx: WatchdogCtx, runtime: HostRuntime, remo
     throw errors.internal(new Error(`invalid remote port for the tunnel: ${remotePort}`))
   }
   const onError = () => noteRemoteUnreachable(ctx, runtime, 'tunnel')
-  const tunnel = await ctx.deps.tunnelFactory({ ssh: runtime.ssh, remotePort, onError })
+  const requestedPort = Number(runtime.entry.localPort) || 0
+  const open = (listenPort: number) =>
+    ctx.deps.tunnelFactory({
+      ssh: runtime.ssh,
+      remotePort,
+      onError,
+      ...(listenPort > 0 ? { listenHost: '127.0.0.1', listenPort } : {}),
+    })
+  let tunnel: Tunnel
+  try {
+    tunnel = await open(requestedPort)
+  } catch (error) {
+    // A remembered port can be taken by another local app after a reboot. The stable-origin preference must not block
+    // the connection, so pick a fresh loopback port and persist it (the next connect keeps that one).
+    if (requestedPort > 0 && isAddressInUse(error)) {
+      ctx.progress.log(
+        runtime,
+        'warn',
+        `stable UI port 127.0.0.1:${requestedPort} is busy; switching to an automatically assigned loopback port`,
+      )
+      tunnel = await open(0)
+    } else {
+      throw error
+    }
+  }
   const localPort = Number(tunnel?.localPort)
   if (!Number.isInteger(localPort) || !isPid(localPort) || localPort > 65535) {
     try {
@@ -111,6 +149,23 @@ export async function openTunnelFor(ctx: WatchdogCtx, runtime: HostRuntime, remo
   }
   runtime.tunnel = tunnel
   runtime.remote.localPort = localPort
+  if (localPort !== requestedPort) {
+    try {
+      const saved = await ctx.store?.patchHost(runtime.id, { localPort })
+      if (saved) runtime.entry = saved
+      else runtime.entry = { ...runtime.entry, localPort }
+      ctx.emitState()
+    } catch (error) {
+      // Persisting the chosen port is an optimization: the listener is already up, so a store failure must not fail
+      // a healthy connect; the next connect will pick/persist again.
+      ctx.progress.log(
+        runtime,
+        'warn',
+        `could not remember stable UI port ${localPort}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      runtime.entry = { ...runtime.entry, localPort }
+    }
+  }
   ctx.progress.log(runtime, 'info', `tunnel open: 127.0.0.1:${localPort} -> 127.0.0.1:${remotePort}`)
   return tunnel
 }

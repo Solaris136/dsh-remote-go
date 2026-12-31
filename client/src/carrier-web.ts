@@ -228,6 +228,8 @@ function scheduleCarrierInstall(entry: MaybeCarrier) {
         installed = await installHostRow(entry)
         await installGuestTools(entry)
         await installCapabilityBridge(entry)
+        await installGuestFocus(entry)
+        syncCarrierGuestFocus(entry)
       }
     } catch (_error) {
       installed = false

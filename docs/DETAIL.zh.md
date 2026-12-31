@@ -12,6 +12,7 @@
 
 - 远端仅支持 Linux（glibc ≥ 2.28），约 400 MB 可用空间，首次连接要能访问 npm registry 与 nodejs.org / npmmirror.com。
 - 远端界面只绑 `127.0.0.1`，经 SSH 隧道访问；本地 API 与代理由 DSH 的路由级 `auth` 准入（Host/Origin 来源检查 + 浏览器会话）。SSH 密码与 launch token 存进 DSH 凭据存储，不写插件文件。
+- 远端界面的宽度、工作区排序与上次会话等本地偏好按主机保存在 Host 状态存储里，断开重连或本地 DSH 重启后自动恢复；每台主机的 UI 隧道本地端口默认首次连接自动记住，可在高级选项 `localPort` 指定。
 - 两个只读模型工具 `remote_hosts_list` / `remote_host_report` 默认隐藏，先调用 `remote_tools` 解锁，解锁的工具在下一步可用。只是想让本地会话在远端执行工具，启用 DSH 0.4 自带的官方执行主机 bundle（`@deepseek-ai/dsh-client-ui-exec-host`）更合适。
 
 完整说明、远端要求与开发文档见仓库的 README 与 docs/。

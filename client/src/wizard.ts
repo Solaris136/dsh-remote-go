@@ -415,11 +415,94 @@ function WizardDialog(props: WizardDialogProps) {
     h(Field, { label: t('settings.hostKeyPolicy') }, policySelect),
     h(Field, { label: t('wizard.stalePolicy'), hint: t('wizard.stalePolicyHint') }, staleSelect),
   )
+  const attachModeSelect = h(Select, {
+    value: draft.attachMode,
+    ariaLabel: t('wizard.attachMode'),
+    testId: 'wizard-attach-mode',
+    options: [
+      { value: 'launch', label: t('wizard.attachModeLaunch') },
+      { value: 'url', label: t('wizard.attachModeUrl') },
+      { value: 'log', label: t('wizard.attachModeLog') },
+      { value: 'command', label: t('wizard.attachModeCommand') },
+    ],
+    onChange: (value: string) => patchDraft({ attachMode: value }),
+  })
+  const portOptionsGrid = box(
+    'div',
+    'drg-form-grid',
+    row({
+      key: 'remotePort',
+      kind: 'number',
+      label: 'wizard.remotePort',
+      hint: 'wizard.remotePortHint',
+      testId: 'wizard-remote-port',
+    }),
+    row({
+      key: 'localPort',
+      kind: 'number',
+      label: 'wizard.localPort',
+      hint: 'wizard.localPortHint',
+      testId: 'wizard-local-port',
+    }),
+    row({
+      key: 'portMappings',
+      label: 'wizard.portMappings',
+      placeholder: 'wizard.portMappingsPlaceholder',
+      hint: 'wizard.portMappingsHint',
+      testId: 'wizard-port-mappings',
+    }),
+  )
+  const attachGrid = box(
+    'div',
+    'drg-form-grid',
+    h(Field, { label: t('wizard.attachMode'), hint: t('wizard.attachModeHint') }, attachModeSelect),
+    draft.attachMode === 'url'
+      ? row({
+          key: 'attachUrl',
+          label: 'wizard.attachUrl',
+          placeholder: 'wizard.attachUrlPlaceholder',
+          hint: 'wizard.attachUrlHint',
+          testId: 'wizard-attach-url',
+        })
+      : null,
+    draft.attachMode === 'log'
+      ? row({
+          key: 'attachLogPath',
+          label: 'wizard.attachLogPath',
+          placeholder: 'wizard.attachLogPathPlaceholder',
+          hint: 'wizard.attachLogPathHint',
+          testId: 'wizard-attach-log-path',
+        })
+      : null,
+    draft.attachMode === 'command'
+      ? row({
+          key: 'attachCommand',
+          label: 'wizard.attachCommand',
+          placeholder: 'wizard.attachCommandPlaceholder',
+          hint: 'wizard.attachCommandHint',
+          testId: 'wizard-attach-command',
+        })
+      : null,
+    row({
+      key: 'attachRestartCommand',
+      label: 'wizard.attachRestartCommand',
+      placeholder: 'wizard.attachRestartCommandPlaceholder',
+      hint: 'wizard.attachRestartCommandHint',
+      testId: 'wizard-attach-restart-command',
+    }),
+    row({
+      key: 'attachStopCommand',
+      label: 'wizard.attachStopCommand',
+      placeholder: 'wizard.attachStopCommandPlaceholder',
+      hint: 'wizard.attachStopCommandHint',
+      testId: 'wizard-attach-stop-command',
+    }),
+  )
   const advanced = h(
     'details',
     { className: 'drg-advanced', 'data-testid': 'wizard-advanced' },
     h('summary', null, t('wizard.advanced')),
-    box('div', 'drg-advanced-body', advancedGrid),
+    box('div', 'drg-advanced-body', advancedGrid, portOptionsGrid, attachGrid),
   )
   const loopbackNote = !isLoopbackAddress(draft.address) ? box('p', 'drg-field-hint', t('loopbackNote')) : null
   const body = box(

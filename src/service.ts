@@ -36,6 +36,7 @@ import { disconnectHost, shutdownAll, type DisconnectOptions } from './host-life
 import type { HostRuntime } from './host-runtime.js'
 import type { HostView } from './host-view.js'
 import { layoutForRuntime } from './layout.js'
+import { readSessionTitles, SessionTitleCache } from './session-titles.js'
 import { requireDestination } from './local-download.js'
 import { confirmConflict, confirmHostKey, type ConflictDecision, type FingerprintDecision } from './prompts.js'
 import type { SecretStore } from './secrets.js'
@@ -43,6 +44,13 @@ import type { Settings } from './settings.js'
 import type { HostStore } from './store.js'
 import { compareVersions, normalizeVersion, parseVersion } from './version.js'
 import { nowIso } from './util.js'
+import {
+  readStoredUiState,
+  sanitizeUiStateEntries,
+  uiStateScope,
+  webUiStateScript,
+  type UiStateSnapshot,
+} from './ui-state.js'
 import { noteRemoteUnreachable } from './watchdog.js'
 export { describePreflightEvent }
 export interface StateView extends StateSnapshot {
@@ -100,6 +108,8 @@ export class RemoteGoService extends EventEmitter {
   declare stateInstance: string
   declare ctx: Ctx
   declare downloads: DownloadJobs
+  /** Short-lived per-host memories of session title reads, shared across polls; cleared with the service. */
+  declare sessionTitleCaches: Map<string, SessionTitleCache>
   declare uninstallWatchdog: (() => void) | null
 
   constructor(options: RemoteGoServiceOptions) {
@@ -138,6 +148,7 @@ export class RemoteGoService extends EventEmitter {
       logger: this.logger,
       emit: (job) => this.emit('download', job),
     })
+    this.sessionTitleCaches = new Map()
   }
 
   get runtimes(): Map<string, HostRuntime> {
@@ -246,6 +257,67 @@ export class RemoteGoService extends EventEmitter {
 
   async removeHost(id: string): Promise<{ ok: true }> {
     return removeHost(this.ctx, id)
+  }
+
+  /** One host's saved remote UI state, only while it still names the same remote/profile scope. */
+  async getUiState(id: string): Promise<{ version: 1; entries: Record<string, string>; savedAt: string } | null> {
+    await this.init()
+    const entry = this.store.getHost(id)
+    if (!entry) return null
+    const snapshot = readStoredUiState(this.store.getUiState(id))
+    if (!snapshot || snapshot.scope !== uiStateScope(entry, this.store.getSettings())) return null
+    return { version: snapshot.version, entries: snapshot.entries, savedAt: snapshot.savedAt }
+  }
+
+  /** Persist one complete remote UI localStorage snapshot for a host and its current remote/profile scope. */
+  async saveUiState(id: string, rawEntries: unknown): Promise<UiStateSnapshot> {
+    await this.init()
+    const entry = this.store.getHost(id)
+    if (!entry) {
+      throw errors.invalidInput('host', { zh: '主机不存在。', en: 'The host does not exist.' })
+    }
+    let entries: Record<string, string> | null
+    try {
+      entries = sanitizeUiStateEntries(rawEntries)
+    } catch {
+      entries = null
+    }
+    if (entries === null) {
+      throw errors.invalidInput('entries', {
+        zh: '远端 UI 状态格式不合法或超出限制。',
+        en: 'The remote UI state is invalid or exceeds its limits.',
+      })
+    }
+    const saved = await this.store.saveUiState(id, entries, uiStateScope(entry, this.store.getSettings()))
+    if (!saved) throw errors.invalidInput('host', { zh: '主机已被删除。', en: 'The host was removed.' })
+    return saved
+  }
+
+  /** The Web carrier's early localStorage hydration script for one host (same-origin endpoint). */
+  async uiStateScript(id: string): Promise<string> {
+    await this.init()
+    const entry = this.store.getHost(id)
+    if (!entry) return webUiStateScript(id, null)
+    const snapshot = readStoredUiState(this.store.getUiState(id))
+    const current = snapshot && snapshot.scope === uiStateScope(entry, this.store.getSettings()) ? snapshot : null
+    return webUiStateScript(id, current)
+  }
+
+  /** Read missing titles for a host's unnamed session rows from its connected remote cache; disconnected means no map. */
+  async getSessionTitles(id: string, ids: unknown): Promise<Record<string, string>> {
+    await this.init()
+    const runtime = runtimeOf(this.ctx, id)
+    if (runtime.status !== 'connected' || !runtime.ssh || runtime.ssh.connected === false || !runtime.facts?.home) {
+      return {}
+    }
+    const layout = layoutForRuntime(runtime)
+    const scope = id + '\u0000' + layout.dshHome
+    let cache = this.sessionTitleCaches.get(scope)
+    if (!cache) {
+      cache = new SessionTitleCache()
+      this.sessionTitleCaches.set(scope, cache)
+    }
+    return readSessionTitles(runtime.ssh, layout, ids, { cache })
   }
 
   setActiveHost(id: string | null): void {

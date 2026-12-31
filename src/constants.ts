@@ -13,13 +13,21 @@ export const PLUGIN_ID = 'dsh-remote-go'
 export const REMOTE_OWNED_ENV = 'DSH_REMOTE_GO_OWNED'
 export const PLUGIN_VERSION = '0.5.0'
 export const MIN_DSH_VERSION = '0.4.0-rc.1'
-/** The Host ↔ Client contract (docs/api.md): 2.14 adds the per-pid multi-instance registry, the two orphan
- * endpoints (`POST /hosts/:id/orphans` and `/orphans/cleanup`) and the `live-instances` diagnostic row without
- * removing anything (issue #106). */
-export const API_VERSION = '2.14'
+/** The Host ↔ Client contract (docs/api.md): 2.15 added per-host port mappings (`remotePort` / `portMappings` /
+ * `portMaps`), attach modes (`attachMode` / `attachUrl` / `attachLogPath` / `attachTokenSaved`) and the
+ * `port-map-failed` / `attach-failed` codes; 2.16 adds the stable UI tunnel `localPort`, per-host remote UI state
+ * (`GET/PUT /hosts/:id/ui-state`, `GET /hosts/:id/ui-state.js`), and `POST /notifications` (capability probe and
+ * Windows toast delivery with a short duplicate-suppression window) without removing or changing existing routes/fields.
+ * 2.18 adds the `command` attach mode and its `attachCommand` / `restartCommand` / `stopCommand` view fields. */
+export const API_VERSION = '2.18'
 export const DEFAULT_KEY_PATH = '~/.ssh/id_rsa'
 export const REMOTE_START_TIMEOUT_MS = 300_000
 export const REMOTE_CONFLICT_TIMEOUT_MS = 120_000
+/** Bounds for a user-configured attach/management command executed over the SSH exec channel. */
+export const ATTACH_COMMAND_TIMEOUT_MS = 30_000
+export const REMOTE_MANAGE_TIMEOUT_MS = 120_000
+export const ATTACH_COMMAND_MAX_BYTES = 64 * 1024
+export const ATTACH_COMMAND_MAX_LENGTH = 1024
 export const SSH_READY_TIMEOUT_MS = 20_000
 /** SSH keepalive cadence: a probe every 15 s keeps NAT/firewall state alive without loading a thin link. */
 export const SSH_KEEPALIVE_INTERVAL_MS = 15_000

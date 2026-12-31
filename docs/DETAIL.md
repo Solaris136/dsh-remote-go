@@ -12,6 +12,7 @@ Open a remote DSH inside your local DSH over one SSH connection: a sidebar host 
 
 - The remote must be Linux (glibc ≥ 2.28) with about 400 MB free, and reach the npm registry plus nodejs.org or npmmirror.com on the first connection.
 - The remote UI binds `127.0.0.1` only and is reached through the SSH tunnel; the local API and proxy are admitted by DSH's route-level `auth` (Host/Origin source checks plus browser session). SSH passwords and launch tokens go to DSH's credential store, never plugin files.
+- Remote UI preferences (panel widths, workspace sort/group mode, last opened session) are saved per host in the Host's state store and restored after reconnects or a local DSH restart; each host's UI tunnel local port is remembered after the first connect (or set explicitly as `localPort` under Advanced).
 - The two read-only model tools `remote_hosts_list` and `remote_host_report` stay hidden until the session calls `remote_tools`; the unlocked tools are callable on the next step. For a local session that only needs remote tool execution, enable DSH 0.4's official execution-host bundle (`@deepseek-ai/dsh-client-ui-exec-host`) instead.
 
 The full guide, remote requirements and developer documentation live in the repository README and `docs/`.

@@ -96,6 +96,22 @@ interface VersionParityView {
   same: boolean
   message: I18nText
 }
+interface PortMappingView {
+  remotePort: number
+  localPort: number
+}
+interface PortMapView {
+  remotePort: number
+  requestedLocalPort: number
+  localPort: number
+  url: string
+  status: 'active'
+}
+interface UiStateView {
+  version: 1
+  entries: Record<string, string>
+  savedAt: string
+}
 interface HostView {
   id: string
   name: string
@@ -108,6 +124,17 @@ interface HostView {
   passwordSaved: boolean
   passwordStorageAvailable: boolean
   jumpHost: string | null
+  remotePort?: number
+  localPort?: number
+  portMappings?: PortMappingView[]
+  portMaps?: PortMapView[]
+  attachMode?: 'launch' | 'url' | 'log' | 'command'
+  attachUrl?: string | null
+  attachLogPath?: string | null
+  attachCommand?: string | null
+  restartCommand?: string | null
+  stopCommand?: string | null
+  attachTokenSaved?: boolean
   status: HostStatus
   phase: ConnectPhase | null
   progress: Progress | null
@@ -203,7 +230,7 @@ interface DiagnoseCheck {
 }
 interface DiagnoseRestart {
   at: string
-  kind: 'local-restart' | 'remote-reattach'
+  kind: 'local-restart' | 'remote-reattach' | 'command-restart'
   fromPort: number | null
   toPort: number | null
   pid: number | null
@@ -275,6 +302,8 @@ interface SettingsPatch {
 type SshAliasesResult = { aliases: SshAliasEntry[]; knownHosts: KnownHostsSummary | null }
 /** The JSON envelope every endpoint answers with; `apiRequest` throws unless `ok === true`. */
 type ApiEnvelope = { ok?: boolean; error?: LocalErrorView }
+/** `POST /hosts/:id/session-titles`'s answer: recovered titles keyed by session id (absent means no title). */
+type SessionTitlesResult = { ok?: boolean; titles: Record<string, string> }
 /** `subscribeState`'s disposer, which also carries the banner's manual retry. */
 interface StateStreamDispose {
   (): void
@@ -338,8 +367,19 @@ interface CarrierEntry {
   captionApplied?: boolean
   sidebarCollapsed?: boolean | null
   sidebarStart?: string
+  /** Remote UI state persistence (desktop guest only). */
+  uiStateTimer?: TimerHandle | null
+  uiStateLast?: string
+  uiStateBusy?: boolean
+  uiStateSavePromise?: Promise<unknown> | null
+  uiStateRestoring?: boolean
+  uiStateReloads?: number
+  /** Removes the desktop shell's window-open listener for this guest lease. */
+  windowOpenOff?: (() => void) | null
   /** Browser frame only. */
   frame?: HTMLIFrameElement
+  /** Whether the remote side currently owns focus (keys, audio); false when local UI/dialog took it. */
+  remoteFocus?: boolean
   errorLayer?: CarrierErrorLayer
   loadGuard?: CarrierLoadGuard | null
   /** The title bridge: the framed SPA's `<title>`, a low-frequency fallback poll, and the guard against the local
@@ -348,6 +388,13 @@ interface CarrierEntry {
   titlePollTimer?: TimerHandle | null
   titleNode?: HTMLTitleElement | null
   parentTitleObserver?: MutationObserver | null
+  /** Desktop-only session title backfill timer, single-flight guard and per-document memory. */
+  titleBackfillTimer?: TimerHandle | null
+  titleBackfillBusy?: boolean
+  /** Ids already requested for this guest document: a missing title stays unnamed and is not re-requested. */
+  titleBackfillRequested?: Record<string, true>
+  /** Recovered titles already fetched for this guest document. */
+  titleBackfillTitles?: Record<string, string>
 }
 /** The one-shot "the document never committed" timer behind a framed carrier. */
 interface CarrierLoadGuard {
@@ -393,6 +440,13 @@ interface GuestIntentLike {
   target?: unknown
   collapsed?: unknown
   start?: unknown
+  tag?: unknown
+  title?: unknown
+  body?: unknown
+  system?: unknown
+  granted?: unknown
+  silent?: unknown
+  active?: unknown
 }
 /** What `sanitizeGuestIntent` lets through, after the allow-list and the host override. */
 interface SafeGuestIntent {
@@ -407,6 +461,13 @@ interface SafeGuestIntent {
   tone?: unknown
   url?: unknown
   code?: unknown
+  tag?: string
+  title?: string
+  body?: string
+  system?: boolean
+  granted?: boolean
+  silent?: boolean
+  active?: boolean
 }
 /** The rail report a guest queues: `{ collapsed, start }` from `mountSidebarMirror`. */
 type GuestSidebarReport = { collapsed: unknown; start?: unknown }
@@ -431,6 +492,10 @@ interface SwitcherState {
   labels: SwitcherLabels
   dispatch: SwitcherDispatch | null
   labelsOf: (() => SwitcherLabels) | null
+  /** Localized user notice hook installed by apply; carrier events use it for blocked link feedback. */
+  notice?: ((text: string) => void) | null
+  /** Localized dictionary lookup installed by apply for carrier-level feedback copy. */
+  translate?: ((key: string) => string) | null
   installed: boolean
 }
 /** `updateSwitcher`'s patch: any subset, validated member by member. */
@@ -589,7 +654,7 @@ interface OverlayActionDeps {
 }
 // A host as an action receives it: `HostView` is assignable and the rest is read defensively as `Partial<HostView>`.
 type HostLike = Partial<HostView> & { id: string }
-type GuestReceipt = { id?: unknown; ok?: unknown; reason?: unknown }
+type GuestReceipt = { id?: unknown; ok?: unknown; reason?: unknown; delivered?: unknown; granted?: unknown }
 /** A guest click/contextmenu event: same as the DOM's, with the target the scripts walk. */
 interface GuestMouseEvent extends MouseEvent {
   target: EventTarget & Element

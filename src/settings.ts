@@ -1,5 +1,6 @@
 /** Plugin settings: defaults, validation and sanitization; unknown or invalid fields fall back to defaults instead of failing activation. */
 import {
+  ATTACH_COMMAND_MAX_LENGTH,
   DEFAULT_IDLE_MINUTES,
   DEFAULT_KEY_PATH,
   DEFAULT_REMOTE_PROFILE,
@@ -10,6 +11,7 @@ import {
 } from './constants.js'
 import { clamp, deepMerge, isPlainObject, parseSshDestination } from './util.js'
 import type { SshDestination } from './util.js'
+import { normalizeNodeVersionSetting } from './version.js'
 
 export type AuthType = 'key' | 'password'
 export type KeepAlive = 'keep' | 'stop' | 'idle'
@@ -19,6 +21,25 @@ export type HostKeyPolicy = 'first-use' | 'strict'
 export type StalePolicy = 'ask' | 'adopt' | 'stop' | 'alongside'
 export type LogLevel = 'error' | 'warn' | 'info' | 'debug'
 export type Language = 'auto' | 'zh' | 'en'
+/** How the remote web is obtained: launch a plugin-managed instance (default), or attach to an existing one by
+ *  URL, by a remote log file, or by a user-configured shell command that prints its launch URL/JSON. */
+export type AttachMode = 'launch' | 'url' | 'log' | 'command'
+/** One remote-port -> Windows loopback listener mapping; localPort 0 asks the OS for a free port. */
+export interface PortMapping {
+  remotePort: number
+  localPort: number
+}
+/** Existing remote web to attach to. The URL never persists its token query: tokens go to the credential store or memory. */
+export interface AttachSettings {
+  mode: AttachMode
+  url: string | null
+  logPath: string | null
+  /** Remote shell command whose stdout carries the current launch URL (or JSON `{ ok, url }`); command mode only. */
+  command: string | null
+  /** Optional remote shell commands used by the Restart / Stop actions instead of the managed launch flow. */
+  restartCommand: string | null
+  stopCommand: string | null
+}
 
 export interface AutoReconnectSettings {
   enabled: boolean
@@ -33,6 +54,8 @@ export interface RemoteHeartbeatSettings {
 
 export interface BootstrapSettings {
   profile: string
+  /** Managed Node selector: 'auto' (default), 'latest', or a semantic version such as '26.15.1'. */
+  nodeVersion: string
 }
 
 // A `type`, not an `interface`: `sanitizeSettings` reads the merged result through a
@@ -71,6 +94,14 @@ export interface HostEntry {
   autoReconnect: boolean
   hostKeyPolicy: HostKeyPolicy
   stalePolicy: StalePolicy
+  /** Remote port for the plugin-managed remote DSH; 0 keeps the OS-assigned random port. */
+  remotePort: number
+  /** Stable Windows loopback port for this host's UI tunnel; 0 asks the OS once and the chosen port is remembered. */
+  localPort: number
+  /** Extra remote-port mappings kept while connected; empty keeps the old behavior. */
+  portMappings: PortMapping[]
+  /** Attach to an existing remote web instead of launching one (launch is the default). */
+  attach: AttachSettings
   pinnedFingerprint: string | null
   createdAt: string
   updatedAt: string
@@ -92,7 +123,7 @@ export function defaultSettings(): Settings {
     saveTokens: false,
     language: 'auto',
     logLevel: 'info',
-    bootstrap: { profile: DEFAULT_REMOTE_PROFILE },
+    bootstrap: { profile: DEFAULT_REMOTE_PROFILE, nodeVersion: 'auto' },
   }
 }
 
@@ -129,6 +160,94 @@ function optionalText(value: unknown, fallback: string | null): string | null {
   return value.trim() !== '' ? value.trim() : null
 }
 
+export function defaultAttachSettings(): AttachSettings {
+  return { mode: 'launch', url: null, logPath: null, command: null, restartCommand: null, stopCommand: null }
+}
+
+/** The attach mode of a stored host entry (older entries without the field behave as the default launch). */
+export function attachModeOf(entry: { attach?: AttachSettings | null } | null | undefined): AttachMode {
+  const mode = entry?.attach?.mode
+  return mode === 'url' || mode === 'log' || mode === 'command' ? mode : 'launch'
+}
+
+/** Read a `?token=` value out of a raw attach URL before the sanitizer strips it from the persisted host. */
+export function attachTokenFromUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim() === '') return null
+  try {
+    const token = new URL(value.trim()).searchParams.get('token')
+    return typeof token === 'string' && token !== '' ? token : null
+  } catch {
+    return null
+  }
+}
+
+/** Parse/normalize the attach block. The token query is stripped here so it can never be persisted in hosts.json. */
+function readAttachSettings(raw: unknown, existing: HostEntry | null): AttachSettings {
+  const base = { ...defaultAttachSettings(), ...(existing?.attach ?? {}) }
+  if (raw === undefined) return { ...base }
+  if (!isPlainObject(raw)) throw new Error('attach config is invalid')
+  const mode = oneOf(raw.mode, ['launch', 'url', 'log', 'command'], base.mode)
+  let url = optionalText(raw.url, base.url)
+  const logPath = optionalText(raw.logPath, base.logPath)
+  const command = readCommand(raw.command, base.command, 'attach command')
+  const restartCommand = readCommand(raw.restartCommand, base.restartCommand, 'restart command')
+  const stopCommand = readCommand(raw.stopCommand, base.stopCommand, 'stop command')
+  if (url !== null) {
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new Error('attach url is invalid')
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('attach url is invalid')
+    if (parsed.username !== '' || parsed.password !== '') throw new Error('attach url is invalid')
+    if (parsed.searchParams.has('token')) {
+      parsed.searchParams.delete('token')
+      url = parsed.toString()
+    }
+  }
+  if (mode === 'url' && (url === null || url === '')) throw new Error('attach url is required')
+  if (mode === 'log' && (logPath === null || logPath === '')) throw new Error('attach log path is required')
+  if (mode === 'command' && (command === null || command === '')) throw new Error('attach command is required')
+  if (mode === 'log' && logPath !== null && !logPath.startsWith('/') && !logPath.startsWith('~/')) {
+    throw new Error('attach log path must be absolute or start with ~/')
+  }
+  return { mode, url, logPath, command, restartCommand, stopCommand }
+}
+
+/** Read one optional shell command: trimmed, non-empty, bounded and free of NUL bytes. `undefined` keeps the stored value. */
+function readCommand(value: unknown, fallback: string | null, label: string): string | null {
+  if (value === undefined) return fallback
+  if (value === null) return null
+  if (typeof value !== 'string') throw new Error(`${label} is invalid`)
+  const text = value.trim()
+  if (text === '') return null
+  if (text.length > ATTACH_COMMAND_MAX_LENGTH) throw new Error(`${label} is too long`)
+  if (text.includes('\u0000')) throw new Error(`${label} is invalid`)
+  return text
+}
+
+function readPortMappings(raw: unknown, existing: HostEntry | null): PortMapping[] {
+  if (raw === undefined) {
+    return Array.isArray(existing?.portMappings)
+      ? existing.portMappings.map((item) => ({ remotePort: item.remotePort, localPort: item.localPort }))
+      : []
+  }
+  if (!Array.isArray(raw)) throw new Error('port mappings must be an array')
+  const out: PortMapping[] = []
+  for (const item of raw) {
+    if (!isPlainObject(item)) throw new Error('port mapping is invalid')
+    const remotePort = Number(item.remotePort)
+    const localPort =
+      item.localPort === undefined || item.localPort === null || item.localPort === '' ? 0 : Number(item.localPort)
+    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535)
+      throw new Error('port mapping is invalid')
+    if (!Number.isInteger(localPort) || localPort < 0 || localPort > 65535) throw new Error('port mapping is invalid')
+    out.push({ remotePort, localPort })
+  }
+  return out
+}
+
 export function sanitizeSettings(raw: unknown): Settings {
   const defaults = defaultSettings()
   if (!isPlainObject(raw)) return defaults
@@ -140,6 +259,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const remoteHeartbeat = isPlainObject(input.remoteHeartbeat) ? input.remoteHeartbeat : defaults.remoteHeartbeat
   const bootstrap = isPlainObject(input.bootstrap) ? input.bootstrap : defaults.bootstrap
   const profile = normalizeProfileName(bootstrap.profile) ?? defaults.bootstrap.profile
+  const nodeVersion = normalizeNodeVersionSetting(bootstrap.nodeVersion)
   return {
     defaultPort: numberIn(input.defaultPort, 1, 65535, defaults.defaultPort),
     // The retired "agent" choice migrates to key-file auth instead of silently resetting, because
@@ -166,7 +286,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     saveTokens: boolean(input.saveTokens, defaults.saveTokens),
     language: oneOf(input.language, ['auto', 'zh', 'en'], defaults.language),
     logLevel: oneOf(input.logLevel, ['error', 'warn', 'info', 'debug'], defaults.logLevel),
-    bootstrap: { profile },
+    bootstrap: { profile, nodeVersion },
   }
 }
 
@@ -225,6 +345,10 @@ export function sanitizeHostEntry(
     autoReconnect: boolean(raw.autoReconnect, existing?.autoReconnect ?? settings.autoReconnect.enabled),
     hostKeyPolicy,
     stalePolicy,
+    remotePort: numberIn(raw.remotePort, 0, 65535, existing?.remotePort ?? 0),
+    localPort: numberIn(raw.localPort, 0, 65535, existing?.localPort ?? 0),
+    portMappings: readPortMappings(raw.portMappings, existing),
+    attach: readAttachSettings(raw.attach, existing),
     pinnedFingerprint:
       typeof raw.pinnedFingerprint === 'string' && raw.pinnedFingerprint.startsWith('SHA256:')
         ? raw.pinnedFingerprint

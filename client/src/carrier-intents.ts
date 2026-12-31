@@ -7,6 +7,7 @@ const GUEST_ACTIONS = new Set([
   'add',
   'manage',
   'disconnect',
+  'focus-side',
 ])
 /** The trust boundary for a framed page's requests: known actions only, and download/disconnect pinned to this host. */
 // A host switch is accepted only for `local` or this host, so reaching a third host goes through Local first.
@@ -35,7 +36,31 @@ function sanitizeGuestIntent(intent: GuestIntentLike, hostId: string): SafeGuest
       }
     }
     if (action === 'open-external') return { action, url: intent.url }
-    if (action === 'notify') return { action, code: intent.code, tone: intent.tone, text: intent.text }
+    if (action === 'focus-side') return { action, hostId, active: intent.active === true }
+    if (action === 'notify') {
+      // The guest page is untrusted: keep only bounded strings on the system-notification path.
+      const clip = (value: unknown, max: number): string =>
+        typeof value === 'string'
+          ? value
+              .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, max)
+          : ''
+      return {
+        action,
+        code: intent.code,
+        tone: intent.tone,
+        text: intent.text,
+        hostId,
+        system: intent.system === true,
+        granted: intent.granted === true,
+        title: clip(intent.title, 120),
+        body: clip(intent.body, 500),
+        tag: typeof intent.tag === 'string' ? intent.tag.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 64) : '',
+        silent: intent.silent === true,
+      }
+    }
     return { action }
   }
   const target = typeof intent.target === 'string' ? intent.target : ''
@@ -83,6 +108,12 @@ function installWebCarrier(entry: CarrierEntry, existingWindow?: Window | null):
     // swallow-ok: the capability bridge is best effort; the framed page keeps its own behaviour
   }
   try {
+    mountGuestFocus(win)
+  } catch (_error) {
+    // swallow-ok: the audio gate is best effort; the framed page keeps its own audio behavior
+  }
+  syncCarrierGuestFocus(entry)
+  try {
     mountGuestStorage(win, entry.hostId)
   } catch (_error) {
     // swallow-ok: an unpartitioned frame is the old behaviour, not a broken window
@@ -102,6 +133,8 @@ const DESKTOP_CARRIER: CarrierBackend = {
   kind: 'desktop',
   create: (hostId, url, message, options) => createDesktopCarrier(hostId, url, message, options),
   load: async (entry, url) => {
+    await flushDesktopUiState(entry)
+    entry.uiStateReloads = 0
     entry.url = url
     try {
       await entry.view.loadURL(url)

@@ -46,11 +46,13 @@ export interface StartedRemoteWeb {
 export function buildStartCommand(
   plan: LaunchPlan,
   layout: RemoteLayout,
-  options: { profile?: string; patchPath?: string | null } = {},
+  options: { profile?: string; patchPath?: string | null; remotePort?: number } = {},
 ): string {
   const profile = options.profile ?? plan.profile ?? DEFAULT_REMOTE_PROFILE
   const patch = options.patchPath ? `--patch ${shellQuote(options.patchPath)} ` : ''
-  const args = `${patch}--profile ${shellQuote(profile)} --no-open --port 0`
+  const requestedPort = Number(options.remotePort)
+  const remotePort = Number.isInteger(requestedPort) && requestedPort >= 1 && requestedPort <= 65535 ? requestedPort : 0
+  const args = `${patch}--profile ${shellQuote(profile)} --no-open --port ${remotePort}`
   const pathPrefix = plan.start.nodeBinDir ? `PATH=${shellQuote(plan.start.nodeBinDir)}:"$PATH" ` : ''
   return `env DSH_HOME=${shellQuote(layout.dshHome)} ${REMOTE_OWNED_ENV}=1 ${pathPrefix}${shellQuote(plan.start.npxPath ?? 'npx')} -y @deepseek-ai/dsh@${normalizeVersion(plan.start.targetVersion)} ${args}`
 }
@@ -263,6 +265,8 @@ export async function startRemoteWeb(
     layout?: RemoteLayout
     home?: string
     profile?: string
+    /** Remote DSH web port; 0 or omitted keeps the OS-assigned random port. */
+    remotePort?: number
     timeoutMs?: number
     onLine?: (line: string) => void
     /** A user-visible warning (currently the browser-carrier probe): failures there are not debug noise. */
@@ -278,7 +282,11 @@ export async function startRemoteWeb(
     onLine: options.onLine,
     onNotice: options.onNotice,
   })
-  const startCommand = buildStartCommand(options.plan, layout, { profile, patchPath: carrier.patchPath })
+  const startCommand = buildStartCommand(options.plan, layout, {
+    profile,
+    patchPath: carrier.patchPath,
+    remotePort: options.remotePort ?? 0,
+  })
   const script = buildStartScript(startCommand, layout, {
     waitSeconds: Math.ceil((options.timeoutMs ?? REMOTE_START_TIMEOUT_MS) / 1000),
     version: options.plan.start.targetVersion,

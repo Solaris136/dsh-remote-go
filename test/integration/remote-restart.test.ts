@@ -166,7 +166,7 @@ test(
       const firstLocalPort = connected.remote.localPort
       const firstPid = connected.remote.pid
 
-      await t.test('the local restart stops the managed pid and rebuilds the tunnel on a new port', async () => {
+      await t.test('the local restart stops the managed pid and keeps the remembered tunnel port', async () => {
         assert.deepEqual(await service.restart(host.id), { accepted: true })
         await waitFor(
           () => {
@@ -177,7 +177,7 @@ test(
         )
         const view = service.snapshot().hosts[0]
         assert.notEqual(view.remote.port, firstPort, 'the relaunch binds a new random port')
-        assert.notEqual(view.remote.localPort, firstLocalPort, 'the tunnel is rebuilt')
+        assert.equal(view.remote.localPort, firstLocalPort, 'the remembered local tunnel port is reused')
         assert.notEqual(view.remote.pid, firstPid)
         assert.equal(view.remote.viewRev, 2)
         const health = await httpGet(view.remote.localPort, '/api/health')
@@ -214,7 +214,7 @@ test(
         )
         const view = service.snapshot().hosts[0]
         assert.equal(view.remote.viewRev, 3)
-        assert.notEqual(view.remote.localPort, before.remote.localPort)
+        assert.equal(view.remote.localPort, before.remote.localPort, 'reattach reuses the remembered local tunnel port')
         assert.equal(view.error, null)
         assert.equal(view.progress.code, 'ready')
         const health = await httpGet(view.remote.localPort, '/api/health')

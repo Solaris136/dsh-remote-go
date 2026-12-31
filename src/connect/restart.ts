@@ -1,16 +1,29 @@
-/** The local restart of the managed remote web on the same SSH transport: stop exactly the instance this connection launched, `[start]` again on the same plan, rebuild the tunnel for the new random port, verify and resume. */
-import { REMOTE_START_TIMEOUT_MS } from '../constants.js'
+/** The restart of the remote web on the same SSH transport: either the managed stop/start flow (launch mode), or a
+ *  configured remote restart command (e.g. `dsh_web restart`) followed by re-resolving the attach target, rebuilding
+ *  the tunnel and verifying — never launching a second instance next to the one the command manages. */
+import {
+  REMOTE_MANAGE_TIMEOUT_MS,
+  REMOTE_REATTACH_ATTEMPTS,
+  REMOTE_REATTACH_INTERVAL_MS,
+  REMOTE_START_TIMEOUT_MS,
+} from '../constants.js'
 import type { ConnectCtx } from '../context.js'
 import { errors, toErrorView } from '../errors.js'
 import { closeTunnel, endLinkWork, isLinkWorkCurrent } from '../host-lifecycle.js'
 import type { HostRuntime } from '../host-runtime.js'
 import { layoutForRuntime } from '../layout.js'
+import type { RemoteLayout } from '../layout.js'
+import { openPortMappings } from '../port-map.js'
 import { buildRunRegistryRecord, findInstanceRecord } from '../remote-web/registry.js'
+import { attachModeOf } from '../settings.js'
 import { commandMatchesProfile } from '../remote-web/resolve.js'
 import { dispatch, scopeFactsFor } from '../runtime/dispatch.js'
 import { createRuntimeEffects } from '../runtime/effects.js'
-import { isPid, messageOf, nowIso } from '../util.js'
+import { isPid, messageOf, nowIso, sleep } from '../util.js'
+import { normalizeVersion } from '../version.js'
 import { markConnected, recordRestart, resumeConnected } from './attach.js'
+import { runRemoteCommand } from './attach-command.js'
+import { resolveAttachWeb, verifyAttachReachable } from './attach-web.js'
 import { planForRuntime } from './bootstrap.js'
 import { SSH_CLOSED_DETAIL } from './failures.js'
 import { LinkCancelled, linkActionState } from './guards.js'
@@ -25,6 +38,21 @@ import { verifyRemoteUi } from './verify.js'
 /** Restart the managed remote web on the same SSH transport; `[ssh]`/`[probe]`/`[bootstrap]` are not re-run, so no password or host-key prompt can appear here. Also available from the `remote-unreachable` error state, which keeps the SSH transport on purpose. */
 export async function restartHost(ctx: ConnectCtx, runtime: HostRuntime): Promise<AcceptedResult> {
   await ctx.init()
+  const attachMode = attachModeOf(runtime.entry)
+  const restartCommand = runtime.entry.attach?.restartCommand ?? null
+  if (attachMode !== 'launch' && restartCommand === null) {
+    throw errors.restartUnavailable(
+      attachMode === 'command'
+        ? {
+            zh: '这台主机是命令附着模式，但没有配置 restartCommand，无法重启远端 DSH；请填写远端重启命令（例如 dsh_web restart），或改用「重连」。',
+            en: 'This host uses command attach mode but has no restartCommand, so the remote DSH cannot be restarted; configure a remote restart command (for example dsh_web restart) or use Reconnect.',
+          }
+        : {
+            zh: '这台主机是附着到已有远端 DSH 的，重启会停止别人的实例，因此已禁用；请为主机配置 restartCommand，或改用「重连」重新读取远端地址。',
+            en: 'This host attaches to an existing remote DSH; restart is disabled because it would stop an instance this connection does not own. Configure restartCommand or use Reconnect to re-read the remote address.',
+          },
+    )
+  }
   if (runtime.connectPromise || runtime.linkBusy !== null) return { accepted: false, reason: 'busy' }
   // A live link, or the `remote-unreachable` error state that deliberately keeps the SSH transport.
   if (linkActionState(runtime) === null) throw errors.restartUnavailable()
@@ -35,7 +63,10 @@ export async function restartHost(ctx: ConnectCtx, runtime: HostRuntime): Promis
     caller: 'script',
     run: (activity, started) => {
       if (activity !== 'restart') return
-      const work = runRestart(ctx, runtime, started)
+      const work =
+        restartCommand !== null
+          ? runCommandRestart(ctx, runtime, started, restartCommand)
+          : runRestart(ctx, runtime, started)
       runtime.restartPromise = work
       void work.finally(() => {
         endLinkWork(runtime, started)
@@ -44,6 +75,165 @@ export async function restartHost(ctx: ConnectCtx, runtime: HostRuntime): Promis
     },
   })
   return { accepted: true }
+}
+
+interface RestartTarget {
+  port: number
+  token: string
+  pid: number | null
+  version: string | null
+}
+
+/** Resolve the web instance after a configured restart command: attach modes re-run their attach resolution (the
+ *  command mode therefore runs its attach command again for the fresh URL/token); launch mode re-reads the remote
+ *  registry/log through the same resolver the auto re-attach uses. */
+async function resolveRestartTarget(
+  ctx: ConnectCtx,
+  runtime: HostRuntime,
+  layout: RemoteLayout,
+  profile: string,
+): Promise<RestartTarget> {
+  if (attachModeOf(runtime.entry) !== 'launch') {
+    const attached = await resolveAttachWeb(ctx, runtime)
+    await verifyAttachReachable(ctx, runtime, attached.port)
+    return { port: attached.port, token: attached.token, pid: attached.pid ?? null, version: null }
+  }
+  const attempts = Math.max(1, Number(ctx.timers.reattachAttempts) || REMOTE_REATTACH_ATTEMPTS)
+  const intervalMs = Math.max(0, Number(ctx.timers.reattachIntervalMs ?? REMOTE_REATTACH_INTERVAL_MS) || 0)
+  let resolved: Awaited<ReturnType<typeof ctx.deps.resolveRemote>> | null = null
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    resolved = await ctx.deps.resolveRemote(runtime.ssh, layout, { profile })
+    if (resolved?.ok === true) break
+    if (attempt < attempts && intervalMs > 0) await sleep(intervalMs)
+  }
+  if (resolved?.ok !== true) {
+    throw errors.restartUnavailable(
+      {
+        zh: `重启命令已执行，但没有找到重启后的远端 DSH（${resolved?.reason ?? 'unreadable'}）。`,
+        en: `The restart command ran, but no restarted remote DSH was found (${resolved?.reason ?? 'unreadable'}).`,
+      },
+      { technical: `reason=restart-target-missing detail=${resolved?.reason ?? 'unreadable'}` },
+    )
+  }
+  if (typeof resolved.token !== 'string' || resolved.token === '') {
+    throw errors.restartUnavailable(
+      {
+        zh: '重启命令已执行，但重启后的远端 DSH 没有留下可用的 launch token，无法重新附着。',
+        en: 'The restart command ran, but the restarted remote DSH left no usable launch token, so it cannot be re-attached.',
+      },
+      { technical: `reason=no-token source=${resolved.source ?? 'unknown'} port=${resolved.port ?? 'unknown'}` },
+    )
+  }
+  await verifyAttachReachable(ctx, runtime, resolved.port)
+  const version =
+    typeof resolved.version === 'string' && resolved.version !== '' ? normalizeVersion(resolved.version) : null
+  return { port: resolved.port, token: resolved.token, pid: resolved.pid ?? null, version }
+}
+
+/** Restart via the configured remote command, then re-resolve the target and rebuild the tunnel/access URL. */
+async function runCommandRestart(
+  ctx: ConnectCtx,
+  runtime: HostRuntime,
+  token: number,
+  restartCommand: string,
+): Promise<void> {
+  const log: ConnectLogWriter = (level, ...args) => ctx.progress.log(runtime, level, ...args)
+  const phase: PhaseWriter = (name, code, params) => ctx.progress.phase(runtime, name, code, params)
+  const layout = layoutForRuntime(runtime)
+  const profile = runtime.remote.profile ?? ctx.settings().bootstrap.profile
+  const previousPort = runtime.remote.port
+  const attachMode = attachModeOf(runtime.entry)
+  let tunnelCreated = false
+  let commandDone = false
+  try {
+    log('info', `restart requested via remote command (remote port=${previousPort ?? 'unknown'})`)
+    if (!runtime.ssh || runtime.ssh.connected !== true) {
+      throw errors.network(SSH_CLOSED_DETAIL, { technical: 'reason=ssh-closed during restart command' })
+    }
+    const ran = await runRemoteCommand(runtime.ssh, restartCommand, { timeoutMs: REMOTE_MANAGE_TIMEOUT_MS })
+    if (!isLinkWorkCurrent(runtime, token)) return
+    if (!ran.ok) {
+      const why = ran.timedOut
+        ? `timed out after ${REMOTE_MANAGE_TIMEOUT_MS / 1000}s`
+        : `exit code ${ran.code ?? 'unknown'}${ran.detail ? `: ${ran.detail}` : ''}`
+      throw errors.restartUnavailable(
+        {
+          zh: `远端重启命令失败（${why}）；远端实例可能仍在运行，请检查后重试。`,
+          en: `The remote restart command failed (${why}); the remote instance may still be running. Check it and retry.`,
+        },
+        { technical: `reason=command-failed command=restart ${why}` },
+      )
+    }
+    commandDone = true
+    log('info', 'restart: remote restart command succeeded; resolving the remote DSH again')
+    const target = await resolveRestartTarget(ctx, runtime, layout, profile)
+    if (!isLinkWorkCurrent(runtime, token)) return
+    phase('tunnel', 'tunneling')
+    await closeTunnel(runtime)
+    runtime.token = target.token
+    runtime.remote = {
+      ...runtime.remote,
+      version: target.version ?? runtime.remote.version,
+      uiReady: false,
+      localPort: null,
+      port: target.port,
+      pid: target.pid,
+      dshHome: layout.dshHome,
+      profile,
+      startedAt: nowIso(),
+      viewRev: Number(runtime.remote.viewRev) || 0,
+    }
+    const tunnel = await openTunnelFor(ctx, runtime, target.port)
+    tunnelCreated = true
+    if (!isLinkWorkCurrent(runtime, token)) return
+    await openPortMappings(ctx, runtime, runtime.entry.portMappings)
+    if (!isLinkWorkCurrent(runtime, token)) return
+    phase('verifying', 'verifying')
+    await verifyRemoteUi(ctx, runtime, target.port, target.token, tunnel.localPort)
+    if (!isLinkWorkCurrent(runtime, token)) return
+    if (attachMode === 'launch' && ctx.settings().saveTokens) {
+      await ctx.secrets?.setToken?.(runtime.id, target.token)
+      if (!isLinkWorkCurrent(runtime, token)) return
+    }
+    recordRestart(runtime, {
+      kind: 'command-restart',
+      fromPort: previousPort,
+      toPort: target.port,
+      pid: target.pid,
+      source: attachMode,
+    })
+    await markConnected(ctx, runtime)
+    log(
+      'info',
+      `restart: connected again on 127.0.0.1:${runtime.tunnel?.localPort ?? tunnel.localPort} (remote port ${previousPort} -> ${target.port})`,
+    )
+  } catch (error) {
+    if (!isLinkWorkCurrent(runtime, token)) {
+      log('debug', 'restart aborted: the link was replaced by a disconnect or reconnect')
+      return
+    }
+    log(
+      'warn',
+      `restart command failed: ${messageOf(error)}${
+        commandDone ? '' : '; the previous remote instance was left untouched'
+      }`,
+    )
+    const view =
+      error instanceof LinkCancelled
+        ? toErrorView(errors.network(SSH_CLOSED_DETAIL, { technical: 'reason=ssh-closed during restart' }))
+        : toErrorView(error)
+    const failure = { type: 'restart.failed' as const, view, phase: runtime.phase }
+    await dispatch(createRuntimeEffects(ctx), runtime, failure, scopeFactsFor(ctx, runtime, failure), {
+      caller: 'script',
+      emit: false,
+      // A configured restart command owns the remote process; a failed command never stops or starts anything here.
+      teardown: { stopRemote: false },
+    })
+    ctx.emitState()
+  } finally {
+    if (tunnelCreated && !isLinkWorkCurrent(runtime, token)) await closeTunnel(runtime)
+    endLinkWork(runtime, token)
+  }
 }
 
 /** The action body: proof of ownership, the conflict prompt, stop/start, the registry rewrite, the tunnel and the verify step all read the same six slices as its entry point. */
@@ -157,6 +347,7 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
       plan,
       layout,
       profile,
+      remotePort: runtime.entry.remotePort ?? 0,
       timeoutMs: REMOTE_START_TIMEOUT_MS,
       onLine: (line) => log('debug', `remote: ${line}`),
     })
@@ -199,6 +390,8 @@ async function runRestart(ctx: ConnectCtx, runtime: HostRuntime, token: number):
     }
     const tunnel = await openTunnelFor(ctx, runtime, webInfo.port)
     tunnelCreated = true
+    if (!isLinkWorkCurrent(runtime, token)) return
+    await openPortMappings(ctx, runtime, runtime.entry.portMappings)
     if (!isLinkWorkCurrent(runtime, token)) return
     phase('verifying', 'verifying')
     await verifyRemoteUi(ctx, runtime, webInfo.port, webInfo.token, tunnel.localPort)

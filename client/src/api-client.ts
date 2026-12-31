@@ -126,6 +126,48 @@ const api = {
     if (webUrl !== '' && !isValidViewPath(webUrl)) throw apiError(localErrorView('blocked-url'))
     return { url: payload.url, webUrl }
   },
+  /** Saved remote DSH UI localStorage for this host/remote scope, or null when none applies. */
+  async getUiState(hostId: string): Promise<UiStateView | null> {
+    const payload = await apiRequest<{ uiState?: unknown }>(hostPath(hostId, '/ui-state'))
+    const source = payload.uiState
+    if (!source || typeof source !== 'object') return null
+    const record = source as Record<string, unknown>
+    const entries = uiStateEntriesOf(record.entries)
+    if (entries === null) return null
+    return {
+      version: 1,
+      entries,
+      savedAt: typeof record.savedAt === 'string' ? record.savedAt : '',
+    }
+  },
+  /** Replace this host's remote UI localStorage snapshot. */
+  async saveUiState(hostId: string, entries: Record<string, string>): Promise<UiStateView | null> {
+    const payload = await apiRequest<{ uiState?: unknown }>(hostPath(hostId, '/ui-state'), {
+      method: 'PUT',
+      body: { entries },
+    })
+    const source = payload.uiState
+    if (!source || typeof source !== 'object') return null
+    const record = source as Record<string, unknown>
+    return {
+      version: 1,
+      entries: uiStateEntriesOf(record.entries) || {},
+      savedAt: typeof record.savedAt === 'string' ? record.savedAt : '',
+    }
+  },
+  /** Recovered display titles for unnamed remote session rows; missing or malformed entries are ignored. */
+  async getSessionTitles(hostId: string, ids: string[]): Promise<Record<string, string>> {
+    const payload = await post<{ titles?: unknown }>(hostPath(hostId, '/session-titles'), { ids })
+    const source = payload.titles
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
+    const titles: Record<string, string> = {}
+    for (const [id, raw] of Object.entries(source as Record<string, unknown>)) {
+      if (typeof raw !== 'string') continue
+      const title = raw.trim()
+      if (title !== '') titles[id] = title
+    }
+    return titles
+  },
   async acceptFingerprint(hostId: string, accept: boolean, remember: boolean, sha256: string) {
     return post(hostPath(hostId, '/fingerprint'), {
       accept: accept === true,
@@ -215,6 +257,30 @@ const api = {
     try {
       await apiRequest('/downloads/' + encodeURIComponent(jobId), { method: 'DELETE' })
       return true
+    } catch (_error) {
+      return false
+    }
+  },
+  /** Ask the local Host to show one Windows system notification for a remote page; never logs its copy. */
+  async sendNotification(input: { title?: string; body?: string; tag?: string; silent?: boolean }): Promise<boolean> {
+    try {
+      const payload = await post<{ delivered?: unknown }>('/notifications', {
+        title: input.title,
+        body: input.body,
+        tag: input.tag,
+        silent: input.silent === true,
+      })
+      return payload.delivered === true
+    } catch (_error) {
+      // swallow-ok: an unavailable notification bridge degrades to no system toast, not a broken page
+      return false
+    }
+  },
+  /** Probe whether this Host can show Windows toasts without showing one. */
+  async notificationSupported(): Promise<boolean> {
+    try {
+      const payload = await post<{ granted?: unknown }>('/notifications', { probe: true })
+      return payload.granted === true
     } catch (_error) {
       return false
     }

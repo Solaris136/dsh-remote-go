@@ -31,7 +31,7 @@ export type WarningSource = 'alongside' | 'restart-stop'
 export type EpisodeSource = 'heartbeat' | 'proxy' | 'tunnel'
 export interface RestartRecord {
   at: string
-  kind: 'local-restart' | 'remote-reattach'
+  kind: 'local-restart' | 'remote-reattach' | 'command-restart'
   fromPort: number | null
   toPort: number
   pid: number | null
@@ -130,12 +130,25 @@ export interface RuntimeSession {
   episodeCooldownUntil: number
 }
 
+/** One configured remote-port mapping currently listening on Windows loopback. */
+export interface PortTunnelBinding {
+  tunnel: Tunnel
+  remotePort: number
+  /** The configured local port: 0 means the OS chose `localPort`. */
+  requestedLocalPort: number
+  localPort: number
+}
 /** Link block — written by `connect/link.ts`: transport, tunnel, launch token and credentials. */
 export interface RuntimeLink {
   ssh: SshPort | null
   jumpSsh: SshPort | null
   tunnel: Tunnel | null
+  /** Extra remote-port listeners kept alongside the main UI tunnel; closed with it. */
+  portTunnels: PortTunnelBinding[]
   token: string | null
+  /** Token entered for an attach-by-URL host; credentials hold it across restarts, otherwise this is memory-only. */
+  attachToken: string | null
+  attachTokenSaved: boolean
   password: string | null
   savePassword: boolean
   forgetPassword: boolean
@@ -231,7 +244,10 @@ export function createHostRuntime(host: HostEntry & { id: string }): HostRuntime
     ssh: null,
     jumpSsh: null,
     tunnel: null,
+    portTunnels: [],
     token: null,
+    attachToken: null,
+    attachTokenSaved: false,
     password: null,
     savePassword: false,
     forgetPassword: false,

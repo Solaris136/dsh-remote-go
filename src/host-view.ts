@@ -3,7 +3,7 @@ import { versionParity } from './version.js'
 import { connectLogTail, connectLogVisible } from './connect-log.js'
 import type { BilingualText } from './util.js'
 import type { ErrorView } from './errors.js'
-import type { KeepAlive, HostKeyPolicy, StalePolicy } from './settings.js'
+import type { AttachMode, KeepAlive, HostKeyPolicy, PortMapping, StalePolicy } from './settings.js'
 import type { ConnectLogTailItem } from './connect-log.js'
 import type { ConnectProgressState } from './connect-progress.js'
 import type { ConflictView, HostRuntime, RemoteRuntime, RuntimeFingerprint } from './host-runtime.js'
@@ -17,6 +17,14 @@ export interface HostViewContext {
 export interface HostViewOptions {
   logs?: boolean
 }
+/** One active Windows loopback listener for a configured remote port; empty while disconnected. */
+export interface PortMapView {
+  remotePort: number
+  requestedLocalPort: number
+  localPort: number
+  url: string
+  status: 'active'
+}
 export interface HostView {
   id: string
   name: string
@@ -29,6 +37,28 @@ export interface HostView {
   passwordSaved: boolean
   passwordStorageAvailable: boolean
   jumpHost: string | null
+  /** Remote port for a plugin-managed launch; 0 keeps the OS-assigned random port. */
+  remotePort: number
+  /** Stable Windows loopback port for the UI tunnel; 0 means it will be picked on the next connect. */
+  localPort: number
+  /** Configured extra remote-port mappings (localPort 0 = automatic). */
+  portMappings: PortMapping[]
+  /** Active Windows loopback mappings while connected; derived from the live listeners. */
+  portMaps: PortMapView[]
+  /** How the remote web is obtained: launch a managed instance, or attach to an existing one. */
+  attachMode: AttachMode
+  /** Saved attach URL without its token query; null outside URL attach mode. */
+  attachUrl: string | null
+  /** Saved remote log path for log attach mode; null outside log mode. */
+  attachLogPath: string | null
+  /** Saved remote shell command for command attach mode; null outside command mode. */
+  attachCommand: string | null
+  /** Optional remote restart command configured for this host (null when the managed launch flow is used). */
+  restartCommand: string | null
+  /** Optional remote stop command configured for this host (null when the managed launch flow is used). */
+  stopCommand: string | null
+  /** Whether an attach token (URL or command mode) is held in the credential store for this host. */
+  attachTokenSaved: boolean
   status: string
   phase: string | null
   progress: ConnectProgressState | null
@@ -76,6 +106,28 @@ export function hostView(runtime: HostRuntime, ctx: HostViewContext, options: Ho
     passwordSaved: entry.auth?.type === 'password' ? runtime.passwordSaved === true : false,
     passwordStorageAvailable: ctx.passwordStorageAvailable,
     jumpHost: entry.jumpHost ?? null,
+    remotePort: typeof entry.remotePort === 'number' ? entry.remotePort : 0,
+    localPort: typeof entry.localPort === 'number' ? entry.localPort : 0,
+    portMappings: Array.isArray(entry.portMappings)
+      ? entry.portMappings.map((mapping) => ({ remotePort: mapping.remotePort, localPort: mapping.localPort }))
+      : [],
+    portMaps: (Array.isArray(runtime.portTunnels) ? runtime.portTunnels : []).map((binding) => ({
+      remotePort: binding.remotePort,
+      requestedLocalPort: binding.requestedLocalPort,
+      localPort: binding.localPort,
+      url: `http://127.0.0.1:${binding.localPort}/`,
+      status: 'active' as const,
+    })),
+    attachMode:
+      entry.attach?.mode === 'url' || entry.attach?.mode === 'log' || entry.attach?.mode === 'command'
+        ? entry.attach.mode
+        : ('launch' as const),
+    attachUrl: entry.attach?.mode === 'url' ? (entry.attach.url ?? null) : null,
+    attachLogPath: entry.attach?.mode === 'log' ? (entry.attach.logPath ?? null) : null,
+    attachCommand: entry.attach?.mode === 'command' ? (entry.attach.command ?? null) : null,
+    restartCommand: entry.attach?.restartCommand ?? null,
+    stopCommand: entry.attach?.stopCommand ?? null,
+    attachTokenSaved: runtime.attachTokenSaved === true,
     status: runtime.status,
     phase: runtime.phase,
     progress: runtime.progress,

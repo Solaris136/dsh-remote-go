@@ -66,7 +66,7 @@ const CHECK_ROW_SCHEMA = obj(
 const RESTART_ROW_SCHEMA = obj(
   {
     at: str('When the restart or re-attach happened (ISO timestamp).'),
-    kind: str('local-restart or remote-reattach.'),
+    kind: str('local-restart, remote-reattach or command-restart.'),
     fromPort: int('Local tunnel port before the restart, when it changed.'),
     toPort: int('Local tunnel port the restart moved to.'),
     pid: int('Remote DSH pid the restart bound to, when it is known.'),

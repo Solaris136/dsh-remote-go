@@ -34,7 +34,10 @@ const SOURCES = [
   'switcher',
   'guest-host-row',
   'guest-tools',
+  'guest-focus',
+  'ui-state',
   'guest-storage',
+  'session-titles',
   'carrier-pool',
   'carrier-install',
   'carrier-caption',
@@ -63,20 +66,30 @@ const OUT = 'dist/client.js'
 const BUNDLE_MARKER = '/* @@BUNDLE@@ */'
 // Own `__` bindings: `__drgExport` (the loader's plugin face), `__test` (its seam); any other one is a bundler helper.
 const OWN_BINDINGS = new Set(['__drgExport', '__test'])
-// The four functions injected via `Function#toString()`: a guest cannot see the plugin's scope,
+// The functions injected via `Function#toString()`: a guest cannot see the plugin's scope,
 // so a bundler helper in their body would be a runtime ReferenceError in the remote page.
-const GUEST_FUNCTIONS = ['mountHostRow', 'mountGuestTools', 'mountCapabilityBridge', 'mountSidebarMirror']
+const GUEST_FUNCTIONS = [
+  'mountHostRow',
+  'mountGuestTools',
+  'mountGuestFocus',
+  'mountCapabilityBridge',
+  'mountSidebarMirror',
+  'mountSessionTitles',
+]
 // Globals the guest copies create and read themselves (they are properties, not plugin bindings).
 const GUEST_GLOBALS = new Set([
   '__drgBridgeQueue',
   '__drgBridgeSink',
   '__drgCapabilityBridge',
   '__drgCapabilityReply',
+  '__drgFocusGate',
   '__drgGuestTools',
   '__drgHostRow',
   '__drgHostRowStyle',
   '__drgSidebarMirror',
+  '__drgSessionTitles',
   '__drgStoragePartition',
+  '__drgSetActive',
   '__drgText',
   '__DSH_BOOT__',
   '__DSH_DIRECTORY_PICKER__',

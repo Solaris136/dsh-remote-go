@@ -277,7 +277,7 @@ function mountCapabilityBridge(win: Window): string {
     // --- clipboard: the top half performs the write, this half reports the answer ----------
     var pending: Record<
       string,
-      { resolve: (value: boolean) => void; reject: (error: unknown) => void; timer: number | null }
+      { resolve: (value: GuestReceipt) => void; reject: (error: unknown) => void; timer: number | null }
     > = {}
     var sequence = 0
     var settle = function (id: string, result: GuestReceipt | null | undefined) {
@@ -285,7 +285,7 @@ function mountCapabilityBridge(win: Window): string {
       if (!entry) return false
       delete pending[id]
       if (entry.timer !== null && typeof win.clearTimeout === 'function') win.clearTimeout(entry.timer)
-      if (result && result.ok === true) entry.resolve(true)
+      if (result && result.ok === true) entry.resolve(result)
       else entry.reject(new Error((result && typeof result.reason === 'string' && result.reason) || 'bridge'))
       return true
     }
@@ -387,12 +387,30 @@ function mountCapabilityBridge(win: Window): string {
       if (!event || event.defaultPrevented === true) return
       // A modified or non-primary click wants the browser's behaviour: leave it to the page, like `openExternalLink`.
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      var target = event.target
-      if (!target || typeof target.closest !== 'function') return
-      // The file menu's download entry is this plugin's own control, never a navigation.
-      if (target.closest('[data-drg-dir-download]')) return
-      var anchor = target.closest('a[href]')
+      var target: Element | null = event.target
+      // A click inside a shadow root retargets to its host: walk composedPath for the real anchor first.
+      var anchor: Element | null = null
+      var path = typeof event.composedPath === 'function' ? event.composedPath() : null
+      if (path && path.length > 0) {
+        for (var pathIndex = 0; pathIndex < path.length; pathIndex += 1) {
+          var node = path[pathIndex] as Element | null
+          if (node && node.tagName === 'A' && typeof node.getAttribute === 'function') {
+            anchor = node
+            break
+          }
+        }
+      }
+      if (!anchor && target && typeof (target as Element).closest === 'function') anchor = target.closest('a[href]')
       if (!anchor || typeof anchor.getAttribute !== 'function') return
+      if (typeof anchor.hasAttribute === 'function' && !anchor.hasAttribute('href')) return
+      // The file menu's download entry is this plugin's own control, never a navigation.
+      if (typeof anchor.closest === 'function' && anchor.closest('[data-drg-dir-download]')) return
+      if (
+        target &&
+        typeof (target as Element).closest === 'function' &&
+        (target as Element).closest('[data-drg-dir-download]')
+      )
+        return
       // A `download` anchor keeps its native behaviour: a blob: URL is already refused below.
       if (typeof anchor.hasAttribute === 'function' && anchor.hasAttribute('download')) return
       var raw = anchor.getAttribute('href')
@@ -403,44 +421,172 @@ function mountCapabilityBridge(win: Window): string {
       } catch (_error) {
         return
       }
-      var url = externalUrl(resolved.href)
-      if (url === null) return
+      var web = (resolved.protocol === 'http:' || resolved.protocol === 'https:') && resolved.hostname !== ''
+      if (!web) return
       // A same-origin link belongs to the framed app (the DSH router): a new tab would open it with no row.
       var origin = originOf()
       if (origin !== null && resolved.origin === origin) return
+      var url = externalUrl(resolved.href)
       event.preventDefault()
       if (typeof event.stopPropagation === 'function') event.stopPropagation()
       try {
-        emit({ action: 'open-external', url: url })
+        // A credentialed or over-long http(s) URL goes to the local trust boundary too: it refuses it with a notice.
+        emit({ action: 'open-external', url: url !== null ? url : resolved.href })
       } catch (_error) {
-        // swallow-ok: the local half may be gone; the link still opens natively
+        // swallow-ok: the local half may be gone; the link was already prevented from replacing the remote UI
       }
     }
     doc.addEventListener('click', onLinkClick, true)
     // --- window.open: a resolved web URL belongs to the top-level document --------------------
     var nativeOpen: Window['open'] | null = typeof win.open === 'function' ? win.open : null
-    try {
-      win.open = function (url?: string | URL, name?: string, features?: string) {
-        var raw = typeof url === 'string' ? url : url === undefined || url === null ? '' : String(url)
-        var target = externalUrl(raw)
-        if (target === null) {
-          // `about:blank` is the login popup with no URL, so it keeps the native call (the frame allows popups).
-          if (nativeOpen === null) return null
-          try {
-            return nativeOpen.call(win, url, name, features)
-          } catch (_error) {
-            return null
-          }
-        }
+    var bridgeOpen = function (url?: string | URL, name?: string, features?: string) {
+      var raw = typeof url === 'string' ? url : url === undefined || url === null ? '' : String(url)
+      var resolved = null
+      try {
+        resolved = new UrlCtor(raw, doc.baseURI || originOf() + '/')
+      } catch (_error) {
+        resolved = null
+      }
+      var web =
+        resolved !== null &&
+        (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+        resolved.hostname !== ''
+      // Same-origin URLs (including an empty relative URL) stay the framed app's popup: never a Windows browser tab.
+      var origin = originOf()
+      if (web && (origin === null || resolved.origin !== origin)) {
+        var target = externalUrl(resolved.href)
         try {
-          emit({ action: 'open-external', url: target })
+          emit({ action: 'open-external', url: target !== null ? target : resolved.href })
         } catch (_error) {
           // swallow-ok: the local half may be gone; the popup was already handled
         }
         return null
       }
+      // `about:blank` is the login popup with no URL, so it keeps the native call (the frame allows popups).
+      if (nativeOpen === null) return null
+      try {
+        return nativeOpen.call(win, url, name, features)
+      } catch (_error) {
+        return null
+      }
+    }
+    try {
+      try {
+        Object.defineProperty(win, 'open', { configurable: true, writable: true, value: bridgeOpen })
+      } catch (_error) {
+        win.open = bridgeOpen
+      }
     } catch (_error) {
-      // swallow-ok: a frozen window.open keeps the native one, which still opens the tab
+      // swallow-ok: a frozen window.open keeps the native one, which the shell and anchor capture still route
+    }
+    // Web Notification becomes a Windows toast through the local Host; unsupported Hosts simply skip the toast.
+    class DrgNotification {
+      static permission = 'granted'
+      static requestPermission(callback?: (permission: string) => void) {
+        var pending = ask({ action: 'notify', system: true, granted: true }, 4000).then(
+          function (result: GuestReceipt | null | undefined) {
+            return result && result.granted === true ? 'granted' : 'denied'
+          },
+          function () {
+            return 'denied'
+          },
+        )
+        if (typeof callback === 'function') {
+          pending.then(
+            function (value: string) {
+              callback(value)
+            },
+            function () {
+              callback('denied')
+            },
+          )
+        }
+        return pending
+      }
+      title: string
+      body: string
+      tag: string
+      silent: boolean
+      onclick: ((event: unknown) => void) | null = null
+      onclose: ((event: unknown) => void) | null = null
+      onerror: ((event: unknown) => void) | null = null
+      onshow: ((event: unknown) => void) | null = null
+      closed = false
+      private listeners: Record<string, ((event: unknown) => void)[]> = {}
+      constructor(title: unknown, options?: { body?: unknown; tag?: unknown; silent?: unknown }) {
+        var opts = options && typeof options === 'object' ? options : {}
+        var silent = opts.silent === true
+        this.title = (title === undefined || title === null ? '' : String(title)).slice(0, 200)
+        this.body = (opts.body === undefined || opts.body === null ? '' : String(opts.body)).slice(0, 500)
+        this.tag = typeof opts.tag === 'string' ? opts.tag.slice(0, 64) : ''
+        this.silent = silent
+        if (this.title !== '' || this.body !== '') {
+          try {
+            emit({ action: 'notify', system: true, title: this.title, body: this.body, tag: this.tag, silent: silent })
+          } catch (_error) {
+            // swallow-ok: the local bridge may be gone; constructing the notification still succeeds
+          }
+        }
+      }
+      private fire(type: string, event: unknown) {
+        var handler = (this as DrgNotification & Record<string, unknown>)['on' + type]
+        if (typeof handler === 'function') {
+          try {
+            ;(handler as (value: unknown) => void).call(this, event)
+          } catch (_error) {
+            // swallow-ok: a page-provided event handler threw while we dispatched a notification lifecycle event
+          }
+        }
+        var list = this.listeners[type] || []
+        for (var index = 0; index < list.length; index += 1) {
+          try {
+            list[index].call(this, event)
+          } catch (_error) {
+            // swallow-ok: one page notification listener threw; the remaining listeners still receive the event
+          }
+        }
+      }
+      addEventListener(type: string, listener: (event: unknown) => void) {
+        if (typeof listener !== 'function') return
+        var list = this.listeners[type] || (this.listeners[type] = [])
+        if (list.indexOf(listener) < 0) list.push(listener)
+      }
+      removeEventListener(type: string, listener: (event: unknown) => void) {
+        var list = this.listeners[type]
+        if (!list) return
+        var at = list.indexOf(listener)
+        if (at >= 0) list.splice(at, 1)
+      }
+      close() {
+        if (this.closed) return
+        this.closed = true
+        this.fire('close', { target: this })
+      }
+    }
+    try {
+      try {
+        Object.defineProperty(win, 'Notification', {
+          configurable: true,
+          writable: true,
+          value: DrgNotification,
+        })
+      } catch (_error) {
+        win.Notification = DrgNotification
+      }
+    } catch (_error) {
+      // swallow-ok: a frozen page keeps the browser Notification, whose permission this guest denies
+    }
+    try {
+      var swReg = win.ServiceWorkerRegistration
+      var swProto = swReg && swReg.prototype ? swReg.prototype : null
+      if (swProto && typeof swProto.showNotification === 'function') {
+        swProto.showNotification = function (title?: unknown, options?: { body?: unknown; tag?: unknown }) {
+          new DrgNotification(title, options)
+          return PromiseCtor.resolve(undefined)
+        }
+      }
+    } catch (_error) {
+      // swallow-ok: service-worker notifications are optional; page Notification still works
     }
     // Claim the bridge only when every shim is in place, else a half-installed page answers `already` forever.
     win.__drgCapabilityBridge = true

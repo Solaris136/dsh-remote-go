@@ -860,3 +860,42 @@ test('an upgrade whose target no URL can parse is dropped instead of throwing', 
     await close(local.server)
   }
 })
+
+test('the proxy injects the per-host UI-state bootstrap before the app script in HTML documents only', async () => {
+  const html =
+    '<!doctype html><html><head><title>DSH</title></head><body><script src="/assets/app.js"></script></body></html>'
+  await withUpstream(
+    {
+      options: {
+        uiStateTag: (id) => '<script src="/dsh-remote-go/api/hosts/' + id + '/ui-state.js"></script>',
+      },
+      onRequest: (req, res) => {
+        if (req.url === '/' || req.url === '/?token=abc') {
+          res.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            'content-length': Buffer.byteLength(html),
+          })
+          res.end(html)
+          return
+        }
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"ok":true}')
+      },
+    },
+    async ({ request: send }) => {
+      const a = await send('/dsh-remote-go/remote/h_a/')
+      assert.equal(a.status, 200)
+      const tagA = '<script src="/dsh-remote-go/api/hosts/h_a/ui-state.js"></script>'
+      assert.ok(a.body.includes(tagA))
+      assert.ok(a.body.indexOf(tagA) < a.body.indexOf('/assets/app.js'))
+      assert.equal(a.headers['content-length'], undefined, 'the rewritten document is re-framed')
+      assert.equal(a.headers['content-encoding'], undefined)
+      const b = await send('/dsh-remote-go/remote/h_b/')
+      assert.ok(b.body.includes('/dsh-remote-go/api/hosts/h_b/ui-state.js'))
+      assert.ok(!b.body.includes('/hosts/h_a/'))
+      const json = await send('/dsh-remote-go/remote/h_a/api/state')
+      assert.equal(json.body, '{"ok":true}')
+      assert.ok(!json.body.includes('ui-state.js'))
+    },
+  )
+})

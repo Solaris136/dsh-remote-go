@@ -58,8 +58,8 @@ function loadClientPlugin(options = {}) {
     console,
     setTimeout: options.setTimeout || setTimeout,
     clearTimeout: options.clearTimeout || clearTimeout,
-    setInterval,
-    clearInterval,
+    setInterval: options.setInterval || setInterval,
+    clearInterval: options.clearInterval || clearInterval,
     // The scheduler prefers a display frame and falls back to a task; both are page globals a test picks between.
     requestAnimationFrame: options.requestAnimationFrame,
     cancelAnimationFrame: options.cancelAnimationFrame,
@@ -81,6 +81,14 @@ function loadClientPlugin(options = {}) {
         sandbox.__declaration = declaration
       },
     },
+  }
+  if (options.windowListeners) {
+    const listeners: Record<string, ((event: unknown) => void)[]> = options.windowListeners
+    sandbox.window.addEventListener = (type: string, handler: (event: unknown) => void) => {
+      if (!listeners[type]) listeners[type] = []
+      listeners[type].push(handler)
+    }
+    sandbox.window.removeEventListener = () => {}
   }
   sandbox.globalThis = sandbox
   vm.createContext(sandbox)
@@ -413,7 +421,8 @@ function takeoverPage(options = {}) {
       options.caption === undefined
         ? undefined
         : () => ({ getPropertyValue: (name) => (name === '--dsh-windows-titlebar-height' ? options.caption : '') }),
-    desktop: desktopBridge(leases, released),
+    desktop: options.desktop || desktopBridge(leases, released),
+    windowListeners: options.windowListeners,
   })
   return { doc, local, leases, released }
 }
@@ -458,6 +467,7 @@ function guestScripts(view, reply = () => 'ok') {
 function menuStartOf(doc) {
   return doc.documentElement.style.getPropertyValue('--dsh-windows-menu-start')
 }
+
 /** A local page with the switcher row installed; `faceOf` applies the plugin when a test needs its intents. */
 function localPage(options = {}) {
   const dom = fakeDom(options)
@@ -677,6 +687,8 @@ async function framedCarrier(options = {}) {
   const local = loadClientPlugin({
     document: doc,
     URL,
+    fetch: options.fetch,
+    windowListeners: options.windowListeners,
     open:
       options.open === undefined
         ? (...args) => {
@@ -1556,6 +1568,42 @@ test('a restarted attach re-navigates the warm carrier even when the URL repeats
   }
 })
 
+test('switching hosts moves keyboard focus to the active guest and restores local focus on hide', async () => {
+  const { doc, local } = takeoverPage()
+  const originalCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag)
+    if (tag === 'webview' || tag === 'iframe') {
+      node.focus = () => {
+        node.focusCalls = (node.focusCalls || 0) + 1
+      }
+      node.blur = () => {
+        node.blurCalls = (node.blurCalls || 0) + 1
+      }
+    }
+    return node
+  }
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const a = carrierView(carrierRoot(doc, 'h_a'))
+    assert.ok(a, 'h_a guest must mount')
+    assert.ok((a.focusCalls || 0) > 0, 'opening a host focuses its guest so shortcuts reach it')
+    a.focusCalls = 0
+    await local.carrier.open({ hostId: 'h_b', url: 'http://127.0.0.1:43210/?token=b' })
+    const b = carrierView(carrierRoot(doc, 'h_b'))
+    assert.ok(b, 'h_b guest must mount')
+    assert.ok((b.focusCalls || 0) > 0, 'the newly selected host receives focus')
+    assert.ok((a.blurCalls || 0) > 0, 'the previously shown guest releases focus')
+    b.focusCalls = 0
+    await local.carrier.open({ hostId: 'h_b' })
+    assert.equal(b.focusCalls, 0, 'showing an already active host must not steal focus from its page')
+    local.carrier.hide()
+    assert.ok((b.blurCalls || 0) > 0, 'hiding the remote overlay returns focus to local DSH')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
 test('the takeover carrier hands the window to the guest and injects the switcher', async () => {
   const { doc, local, released } = takeoverPage()
   const hosts = [
@@ -1860,6 +1908,31 @@ test('the browser carrier leaves the caption menubar to the local page', async (
   local.carrier.hide()
   assert.equal(menuStartOf(doc), '')
   await local.carrier.close()
+})
+
+test('the desktop caption uses the native DSH layout and never injects our topbar takeover CSS', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, (code) => (code.includes('function mountHostRow') ? 'installed' : 'ok'))
+    fire(view, 'dom-ready')
+    await settle()
+    fire(view, 'did-stop-loading')
+    await settle()
+    assert.equal(ranScript(calls, 'function mountHostRow'), true, 'the host switcher row is still injected')
+    assert.equal(ranScript(calls, '#drg-host-row{'), true, 'the host switcher row keeps its own style')
+    assert.equal(ranScript(calls, 'mountSidebarMirror'), true, 'the default rail mirror is installed')
+    for (const code of calls) {
+      assert.equal(code.includes('drg-guest-topbar'), false, 'no topbar takeover CSS is injected')
+      assert.equal(code.includes('drg-header-band'), false, 'no header/tabs geometry rewrite is injected')
+      assert.equal(code.includes('data-drg-tabs-hidden'), false, 'no tabs are hidden')
+      assert.equal(/position:fixed!important/.test(code), false, 'the guest topbar is never rewritten')
+      assert.equal(code.includes('overflow:visible!important'), false, 'the guest scroll containers are untouched')
+    }
+  } finally {
+    await local.carrier.close()
+  }
 })
 
 test('a carrier is revealed only after its guest has painted', async () => {
@@ -2965,6 +3038,104 @@ test('host and settings validation return the field, not just a message', () => 
   assert.equal(validateSettingsDraft(settings), null)
 })
 
+test('command attach draft round-trips through initialDraft/buildHostInput and validates command bounds', () => {
+  const { initialDraft, buildHostInput, validateHostDraft } = plugin.__test
+  const host = hostView({
+    attachMode: 'command',
+    attachUrl: null,
+    attachLogPath: null,
+    attachCommand: 'dsh_web url --json',
+    restartCommand: 'dsh_web restart',
+    stopCommand: 'dsh_web stop',
+  })
+  const draft = initialDraft('edit', host, {})
+  assert.equal(draft.attachMode, 'command')
+  assert.equal(draft.attachCommand, 'dsh_web url --json')
+  assert.equal(draft.attachRestartCommand, 'dsh_web restart')
+  assert.equal(draft.attachStopCommand, 'dsh_web stop')
+  assert.deepEqual(JSON.parse(JSON.stringify(buildHostInput(draft, host.id, false).attach)), {
+    mode: 'command',
+    url: null,
+    logPath: null,
+    command: 'dsh_web url --json',
+    restartCommand: 'dsh_web restart',
+    stopCommand: 'dsh_web stop',
+  })
+  const base = {
+    ...initialDraft('add', null, { defaultKeyPath: '~/.ssh/id_rsa' }),
+    name: 'host-a',
+    address: 'host-a',
+  }
+  assert.equal(validateHostDraft(base), null, 'launch mode needs no commands')
+  const commandDraft = { ...base, attachMode: 'command', attachCommand: '   ' }
+  assert.deepEqual(
+    { ...validateHostDraft({ ...commandDraft, attachCommand: '   ' }) },
+    { field: 'attachCommand', code: 'wizard.validationAttachCommand' },
+  )
+  assert.equal(validateHostDraft({ ...commandDraft, attachCommand: ' dsh_web url ' }), null)
+  assert.deepEqual(
+    { ...validateHostDraft({ ...commandDraft, attachCommand: 'dsh_web url', attachRestartCommand: 'x'.repeat(1025) }) },
+    { field: 'attachRestartCommand', code: 'wizard.validationAttachCommandLength' },
+  )
+  assert.deepEqual(
+    { ...validateHostDraft({ ...commandDraft, attachCommand: 'dsh_web url', attachStopCommand: 'x'.repeat(1025) }) },
+    { field: 'attachStopCommand', code: 'wizard.validationAttachCommandLength' },
+  )
+  const built = buildHostInput(
+    {
+      ...base,
+      attachMode: 'command',
+      attachCommand: '  dsh_web url --json  ',
+      attachRestartCommand: ' dsh_web restart ',
+      attachStopCommand: '  ',
+    },
+    undefined,
+    true,
+  )
+  assert.deepEqual(JSON.parse(JSON.stringify(built.attach)), {
+    mode: 'command',
+    url: null,
+    logPath: null,
+    command: 'dsh_web url --json',
+    restartCommand: 'dsh_web restart',
+    stopCommand: null,
+  })
+})
+
+test('command attach cards gate restart/stop on configured commands and the wizard renders zh/en command inputs', () => {
+  const commandHost = (overrides = {}) =>
+    hostView({
+      attachMode: 'command',
+      attachUrl: null,
+      attachLogPath: null,
+      attachCommand: 'dsh_web url --json',
+      restartCommand: 'dsh_web restart',
+      stopCommand: 'dsh_web stop',
+      ...overrides,
+    })
+  const withCommands = listOfHosts(commandHost())
+  matchesAll(withCommands, [/data-testid="host-restart"/, /data-testid="host-stop-remote"/, /dsh_web url --json/])
+  const withoutCommands = listOfHosts(commandHost({ restartCommand: null, stopCommand: null }))
+  assert.doesNotMatch(withoutCommands, /data-testid="host-restart"/)
+  assert.doesNotMatch(withoutCommands, /data-testid="host-stop-remote"/)
+  const host = commandHost({ id: 'h_cmd' })
+  const props = { mode: 'edit', initialHost: host, state: stateWith({ hosts: [host] }), onClose: noop }
+  matchesAll(renderOf(C.WizardDialog, { t, ...props }), [
+    /data-testid="wizard-attach-command"/,
+    /data-testid="wizard-attach-restart-command"/,
+    /data-testid="wizard-attach-stop-command"/,
+    /远端附着命令/,
+    /dsh_web url --json/,
+    /dsh_web restart/,
+    /dsh_web stop/,
+  ])
+  matchesAll(renderOf(C.WizardDialog, { t: enT, ...props }), [
+    /Remote attach command/,
+    /Remote restart command/,
+    /Remote stop command/,
+  ])
+})
+
 test('a 401 and a 403 from DSH admission are their own non-retryable views', async () => {
   for (const [status, code] of [
     [401, 'session-expired'],
@@ -3075,6 +3246,23 @@ test('a guest intent can act on its own host only', () => {
   assert.equal(sanitizeGuestIntent({ target: 'local' }, 'h_a').target, 'local')
   assert.equal(sanitizeGuestIntent({ action: 'connect', hostId: 'h_a' }, 'h_a'), null)
   assert.equal(sanitizeGuestIntent({ action: 'download-file', path: 'relative' }, 'h_a'), null)
+  // Focus reports are carry-only: the host binds the origin and coerces the flag to a boolean.
+  assert.deepEqual(
+    { ...sanitizeGuestIntent({ action: 'focus-side', active: true, hostId: 'h_victim' }, 'h_a') },
+    {
+      action: 'focus-side',
+      hostId: 'h_a',
+      active: true,
+    },
+  )
+  assert.deepEqual(
+    { ...sanitizeGuestIntent({ action: 'focus-side', active: 'yes' }, 'h_a') },
+    {
+      action: 'focus-side',
+      hostId: 'h_a',
+      active: false,
+    },
+  )
 })
 
 test('a carrier load guard does not fire for a 15s slow document before the 25s budget', () => {
@@ -3721,4 +3909,1258 @@ test('OrphanCleanupModal renders the plugin-marker and unknown-value fallbacks',
     candidates: [{ ...orphanRow, pid: 10, origin: 'reattach' }],
   })
   assert.match(reattach, /重挂接管/)
+})
+
+test('desktop guest hydration restores width, sort and session after a partition reset and captures new writes', () => {
+  const T = plugin.__test
+  const snapshot = {
+    'dsh.layout.widths': '{"sidebar":428,"rightbar":610}',
+    'dsh.workspace.view.v5': '{"groupBy":"workspace","orderBy":"manual"}',
+    'dsh.sessions.current': '{"sessionId":"s_keep"}',
+  }
+  const restore = T.desktopUiStateRestoreScript(snapshot)
+  // A fresh Electron partition after a Windows DSH restart starts with empty storage and stale defaults.
+  const first = fakeStorage()
+  first.setItem('dsh.workspace.view.v5', '{"orderBy":"updated"}')
+  first.setItem('dsh.stale.key', 'old')
+  first.setItem('foreign.key', 'keep')
+  const win = { localStorage: first }
+  const changed = vm.runInNewContext(restore, { window: win })
+  assert.equal(changed, true)
+  assert.equal(first.getItem('dsh.layout.widths'), snapshot['dsh.layout.widths'])
+  assert.equal(first.getItem('dsh.workspace.view.v5'), snapshot['dsh.workspace.view.v5'])
+  assert.equal(first.getItem('dsh.sessions.current'), snapshot['dsh.sessions.current'])
+  assert.equal(first.getItem('dsh.stale.key'), null, 'stale DSH keys do not survive hydration')
+  assert.equal(first.getItem('foreign.key'), 'keep', 'storage outside the DSH namespace is untouched')
+  assert.equal(vm.runInNewContext(restore, { window: win }), false, 'an already hydrated guest needs no reload')
+
+  const capture = vm.runInNewContext(T.DESKTOP_UI_STATE_CAPTURE_SCRIPT, { window: win })
+  assert.equal(JSON.parse(capture).installed, true)
+  win.localStorage.setItem('dsh.sessions.current', '{"sessionId":"s_next"}')
+  win.localStorage.setItem('token', 'never-persisted')
+  const read = JSON.parse(vm.runInNewContext(T.DESKTOP_UI_STATE_READ_SCRIPT, { window: win }))
+  assert.equal(read['dsh.sessions.current'], '{"sessionId":"s_next"}')
+  assert.equal(read['dsh.layout.widths'], snapshot['dsh.layout.widths'])
+  assert.equal(read.token, undefined)
+  assert.deepEqual(JSON.parse(JSON.stringify(T.uiStateEntriesOf({ ...snapshot, token: 'bad' }))), snapshot)
+})
+
+test('desktop guest hydration survives pagehide rewrites and is not re-applied over post-reload boot writes', () => {
+  const T = plugin.__test
+  const snapshot = {
+    'dsh.workspace.view.v5': '{"groupBy":"flat","orderBy":"updated","archivedFilter":"default"}',
+    'dsh-claude-style.workspaceGroupBy': 'workspace-tree',
+    'dsh-claude-group-before-date-view': 'workspace-tree',
+    'dsh.layout.widths': '{"sidebar":428,"rightbar":610}',
+  }
+  const restore = T.desktopUiStateRestoreScript(snapshot)
+  // One Electron guest partition and its tab session persist across the hydration reload.
+  const disk = fakeStorage()
+  const session = fakeStorage()
+  const listeners: Record<string, Array<() => void>> = {}
+  const makeWindow = () => ({
+    localStorage: disk,
+    sessionStorage: session,
+    addEventListener(type: string, listener: () => void) {
+      ;(listeners[type] ||= []).push(listener)
+    },
+  })
+  disk.setItem('dsh.workspace.view.v5', '{"groupBy":"workspace","orderBy":"updated"}')
+  disk.setItem('dsh-claude-group-before-date-view', 'workspace')
+  assert.equal(vm.runInNewContext(restore, { window: makeWindow() }), true)
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), snapshot['dsh.workspace.view.v5'])
+  // The old document's pagehide handler (DSH stores, dsh-claude-style release) writes its stale in-memory
+  // defaults back while the reload unloads it. The hydration guard must re-apply the snapshot last.
+  disk.setItem('dsh.workspace.view.v5', '{"groupBy":"workspace","orderBy":"updated"}')
+  disk.removeItem('dsh-claude-group-before-date-view')
+  for (const listener of listeners.pagehide || []) listener()
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), snapshot['dsh.workspace.view.v5'])
+  assert.equal(disk.getItem('dsh-claude-style.workspaceGroupBy'), 'workspace-tree')
+  assert.equal(disk.getItem('dsh-claude-group-before-date-view'), 'workspace-tree')
+  // The reloaded document boots from the restored snapshot; dsh-claude-style heals the grouping while booting.
+  assert.equal(vm.runInNewContext(restore, { window: makeWindow() }), false)
+  disk.setItem('dsh.workspace.view.v5', '{"groupBy":"workspace-tree","orderBy":"updated"}')
+  // The parent's second hydrate (dom-ready after the reload) must leave those boot writes alone.
+  assert.equal(vm.runInNewContext(restore, { window: makeWindow() }), false)
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), '{"groupBy":"workspace-tree","orderBy":"updated"}')
+  // A different snapshot (newer host state) is still applied in the same session.
+  const newer = T.desktopUiStateRestoreScript({ 'dsh.workspace.view.v5': '{"groupBy":"flat"}' })
+  assert.equal(vm.runInNewContext(newer, { window: makeWindow() }), true)
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), '{"groupBy":"flat"}')
+})
+
+test('host shortcuts captured by the shell are forwarded to the active remote guest', async () => {
+  const listeners: Record<string, ((event: unknown) => void)[]> = {}
+  const { doc, local } = takeoverPage({ caption: '40px', windowListeners: listeners })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, () => 'ok')
+    const send = (code: string, extra: Record<string, unknown> = {}) => {
+      let prevented = false
+      let stopped = false
+      for (const handler of listeners.keydown || []) {
+        handler({
+          target: doc.body,
+          code,
+          key: code === 'KeyK' ? 'k' : '',
+          ctrlKey: true,
+          altKey: false,
+          shiftKey: false,
+          metaKey: false,
+          repeat: false,
+          preventDefault: () => {
+            prevented = true
+          },
+          stopImmediatePropagation: () => {
+            stopped = true
+          },
+          ...extra,
+        })
+      }
+      return { prevented, stopped }
+    }
+    const k = send('KeyK')
+    assert.deepEqual(k, { prevented: true, stopped: true }, 'Ctrl+K is consumed by the forwarding path')
+    const forwarded = calls.find((script) => script.includes('new KeyboardEvent'))
+    assert.ok(forwarded, 'the guest receives a synthetic keydown')
+    assert.ok(forwarded.includes('"code":"KeyK"'), 'the key code is preserved')
+    assert.ok(forwarded.includes('"altKey":true'), 'desktop Ctrl+K maps to the remote Web Ctrl+Alt+K search')
+    const altK = send('KeyK', { altKey: true, key: 'k' })
+    assert.deepEqual(altK, { prevented: true, stopped: true })
+    const altForwarded = calls.filter((script) => script.includes('new KeyboardEvent')).at(-1) || ''
+    assert.ok(altForwarded.includes('"code":"KeyK"') && altForwarded.includes('"altKey":true'))
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('host shortcut forwarding maps the DSH desktop defaults onto the remote Web bindings', async () => {
+  const listeners = {}
+  const { doc, local } = takeoverPage({ caption: '40px', windowListeners: listeners })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, () => 'ok')
+    const keyNames = {
+      KeyK: 'k',
+      KeyN: 'n',
+      KeyB: 'b',
+      KeyT: 't',
+      KeyP: 'p',
+      KeyO: 'o',
+      KeyW: 'w',
+      KeyR: 'r',
+      KeyF: 'f',
+      KeyA: 'a',
+      KeyG: 'g',
+      KeyU: 'u',
+      Comma: ',',
+      Slash: '/',
+      Backslash: '\\',
+      Backquote: '`',
+      Enter: 'Enter',
+    }
+    const send = (code, mods = {}) => {
+      let prevented = false
+      let stopped = false
+      for (const handler of listeners.keydown || []) {
+        handler({
+          target: doc.body,
+          code,
+          key: keyNames[code] || '',
+          ctrlKey: true,
+          altKey: false,
+          shiftKey: false,
+          metaKey: false,
+          repeat: false,
+          preventDefault: () => {
+            prevented = true
+          },
+          stopImmediatePropagation: () => {
+            stopped = true
+          },
+          ...mods,
+        })
+      }
+      return { prevented, stopped }
+    }
+    const cases = [
+      ['KeyK', {}, 'KeyK', true, false],
+      ['KeyN', {}, 'KeyN', true, false],
+      ['KeyB', {}, 'KeyB', true, false],
+      ['Comma', {}, 'Comma', true, false],
+      ['KeyT', {}, 'KeyT', true, false],
+      ['KeyP', {}, 'KeyP', true, false],
+      ['KeyO', {}, 'KeyO', true, false],
+      ['KeyO', { altKey: true }, 'KeyO', false, true],
+      ['KeyB', { altKey: true }, 'KeyB', false, true],
+      ['KeyW', {}, 'KeyW', true, false],
+      ['KeyR', {}, 'KeyR', true, false],
+      ['KeyF', { altKey: true }, 'KeyF', false, true],
+      ['KeyA', { shiftKey: true }, 'KeyA', true, false],
+      ['KeyG', { altKey: true }, 'KeyG', true, false],
+      ['KeyU', { shiftKey: true }, 'KeyU', false, true],
+      ['Slash', {}, 'Slash', false, false],
+      ['Backslash', {}, 'Backslash', false, false],
+      ['Enter', { altKey: true }, 'Enter', true, false],
+      ['Backquote', {}, 'Backquote', false, false],
+    ]
+    for (const [code, mods, wantCode, wantAlt, wantShift] of cases) {
+      calls.length = 0
+      assert.deepEqual(send(code, mods), { prevented: true, stopped: true }, `${code} must be consumed`)
+      const script = calls.find((entry) => entry.includes('new KeyboardEvent'))
+      assert.ok(script, `${code} must reach the guest`)
+      const payload = JSON.parse(script.slice(script.indexOf('var p=') + 6, script.indexOf(';var e=')))
+      assert.equal(payload.code, wantCode, `${code} keeps its code`)
+      assert.equal(payload.ctrlKey, true)
+      assert.equal(payload.altKey, wantAlt, `${code} maps Alt`)
+      assert.equal(payload.shiftKey, wantShift, `${code} maps Shift`)
+    }
+    // Host inputs and dialogs keep their own keys instead of being forwarded into the remote page.
+    calls.length = 0
+    const input = { closest: (selector) => (selector.includes('input') ? input : null) }
+    let prevented = false
+    let stopped = false
+    for (const handler of listeners.keydown || []) {
+      handler({
+        target: input,
+        code: 'KeyK',
+        key: 'k',
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        repeat: false,
+        preventDefault: () => {
+          prevented = true
+        },
+        stopImmediatePropagation: () => {
+          stopped = true
+        },
+      })
+    }
+    assert.deepEqual({ prevented, stopped }, { prevented: false, stopped: false }, 'a host input is never hijacked')
+    assert.equal(calls.filter((entry) => entry.includes('new KeyboardEvent')).length, 0)
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('desktop main-process shortcuts reach the focused guest and release on local focus, switch and hide', async () => {
+  const listeners = {}
+  const subscribers = []
+  const leases = []
+  const released = []
+  const desktop = {
+    protocolVersion: 1,
+    browser: {
+      acquire: async () => {
+        const lease = 'lease-' + (leases.length + 1)
+        leases.push(lease)
+        return { lease, partition: 'persist:dsh-remote-go:' + lease }
+      },
+      release: async (lease) => released.push(lease),
+    },
+    keyboard: {
+      subscribe(listener) {
+        subscribers.push(listener)
+        return () => {}
+      },
+    },
+  }
+  const { doc, local } = takeoverPage({ desktop, windowListeners: listeners })
+  const created = []
+  const originalCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag)
+    if (tag === 'webview') {
+      node.focusCalls = 0
+      node.blurCalls = 0
+      node.audioMuted = []
+      node.focus = () => {
+        node.focusCalls += 1
+      }
+      node.blur = () => {
+        node.blurCalls += 1
+      }
+      node.matches = (selector) =>
+        selector === 'webview[data-sidebar-browser-frame]'
+          ? node.hasAttribute('data-sidebar-browser-frame')
+          : selector === 'webview'
+      node.hostMatches = node.matches
+      node.setAudioMuted = (muted) => node.audioMuted.push(muted)
+      created.push(node)
+    }
+    return node
+  }
+  const emit = (input) => {
+    for (const subscriber of subscribers) {
+      subscriber({ revision: 'rev-1', control: false, alt: false, shift: false, meta: false, repeat: false, ...input })
+    }
+  }
+  const shortcutCount = (calls) => calls.filter((entry) => entry.includes('new KeyboardEvent')).length
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const viewA = created[0]
+    assert.equal(subscribers.length, 1, 'the plugin subscribes to the main-process keyboard bridge')
+    assert.equal(viewA.getAttribute('data-sidebar-browser-frame'), 'drg-remote-go')
+    assert.equal(
+      viewA.hostMatches('webview[data-sidebar-browser-frame]'),
+      true,
+      'preload isolated world keeps native matches',
+    )
+    assert.equal(
+      viewA.matches('webview[data-sidebar-browser-frame]'),
+      false,
+      'the local native adapter rejects the guest',
+    )
+    assert.equal(viewA.matches('webview'), true, 'other selectors still work')
+    const callsA = guestScripts(viewA, () => 'ok')
+    fire(viewA, 'did-stop-loading')
+    await settle()
+    assert.ok(ranScript(callsA, 'function mountGuestFocus'), 'the focus audio gate is injected after load')
+    assert.ok(
+      callsA.some((entry) => entry.includes('__drgSetActive(true)')),
+      'the loaded guest is told it owns focus',
+    )
+    callsA.length = 0
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1)
+    assert.ok(callsA.at(-1).includes('"code":"KeyK"') && callsA.at(-1).includes('"altKey":true'))
+    callsA.length = 0
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true, alt: true })
+    assert.ok(
+      callsA.at(-1).includes('"code":"KeyK"') && callsA.at(-1).includes('"altKey":true'),
+      'Ctrl+Alt+K passes through unchanged',
+    )
+    emit({ kind: 'keyboard', frameName: '', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1, 'a local-shell shortcut is never relayed to the guest')
+    emit({ kind: 'webview', frameName: 'other-lease', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1, 'another guest lease is ignored')
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyB', control: true, alt: true })
+    assert.ok(
+      callsA.at(-1).includes('"code":"KeyB"') &&
+        callsA.at(-1).includes('"altKey":false') &&
+        callsA.at(-1).includes('"shiftKey":true'),
+    )
+    // A local dialog/input takes focus: the guest loses keys and audio.
+    callsA.length = 0
+    doc.listeners.focusin({ target: fakeNode('input') })
+    assert.ok(viewA.blurCalls > 0, 'the remote guest yields focus')
+    assert.equal(viewA.audioMuted.at(-1), true, 'the desktop webview is muted')
+    assert.ok(
+      callsA.some((entry) => entry.includes('__drgSetActive(false)')),
+      'the in-page audio gate pauses media',
+    )
+    const afterLocal = shortcutCount(callsA)
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), afterLocal, 'shortcuts are not stolen from a focused local control')
+    let prevented = false
+    for (const handler of listeners.keydown || []) {
+      handler({
+        target: doc.body,
+        code: 'KeyK',
+        key: 'k',
+        ctrlKey: true,
+        altKey: false,
+        shiftKey: false,
+        metaKey: false,
+        repeat: false,
+        preventDefault: () => {
+          prevented = true
+        },
+        stopImmediatePropagation: () => {},
+      })
+    }
+    assert.equal(prevented, false, 'host keys stay local while local focus owns them')
+    // Clicking/focusing the guest again returns ownership.
+    callsA.length = 0
+    doc.listeners.focusin({ target: viewA })
+    assert.equal(viewA.audioMuted.at(-1), false)
+    assert.ok(callsA.some((entry) => entry.includes('__drgSetActive(true)')))
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsA), 1)
+    // Switching hosts releases the old guest and only the newly shown guest receives shortcuts.
+    await local.carrier.open({ hostId: 'h_b', url: 'http://127.0.0.1:43210/?token=b' })
+    const viewB = created[1]
+    assert.equal(viewA.audioMuted.at(-1), true, 'the hidden host stops its audio')
+    assert.ok(viewA.blurCalls > 0)
+    const callsB = guestScripts(viewB, () => 'ok')
+    emit({ kind: 'webview', frameName: 'lease-1', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsB), 0, 'the previous host no longer receives keys')
+    emit({ kind: 'webview', frameName: 'lease-2', code: 'KeyN', control: true })
+    assert.equal(shortcutCount(callsB), 1)
+    assert.ok(callsB.at(-1).includes('"code":"KeyN"') && callsB.at(-1).includes('"altKey":true'))
+    // Returning to local releases focus and audio for the last guest.
+    local.carrier.hide()
+    assert.equal(viewB.audioMuted.at(-1), true)
+    emit({ kind: 'webview', frameName: 'lease-2', code: 'KeyK', control: true })
+    assert.equal(shortcutCount(callsB), 1, 'a hidden guest receives no shortcuts')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the guest audio gate pauses media and WebAudio when local focus wins and resumes them on return', () => {
+  const windowListeners = {}
+  const mediaElements = []
+  const document = fakeFrameDocument()
+  document.querySelectorAll = (selector) => (selector === 'audio,video' ? mediaElements : [])
+  function makeMedia() {
+    return new FakeMediaElement()
+  }
+  function FakeMediaElement() {
+    this.paused = true
+    this.isConnected = true
+    this.playCalls = 0
+    this.pauseCalls = 0
+  }
+  FakeMediaElement.prototype = {
+    play() {
+      this.playCalls += 1
+      this.paused = false
+      return Promise.resolve()
+    },
+    pause() {
+      this.pauseCalls += 1
+      this.paused = true
+    },
+  }
+  function FakeAudio() {
+    return new FakeMediaElement()
+  }
+  FakeAudio.prototype = FakeMediaElement.prototype
+  function FakeAudioContext() {
+    this.state = 'running'
+    this.resumeCalls = 0
+    this.suspendCalls = 0
+  }
+  FakeAudioContext.prototype.resume = function () {
+    this.resumeCalls += 1
+    this.state = 'running'
+    return Promise.resolve()
+  }
+  FakeAudioContext.prototype.suspend = function () {
+    this.suspendCalls += 1
+    this.state = 'suspended'
+    return Promise.resolve()
+  }
+  function FakeAudioNode() {}
+  FakeAudioNode.prototype.connect = function () {
+    return this
+  }
+  const guestWindow = {
+    document,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    addEventListener(type, handler) {
+      windowListeners[type] = windowListeners[type] || []
+      windowListeners[type].push(handler)
+    },
+    removeEventListener() {},
+    HTMLMediaElement: FakeMediaElement,
+    Audio: FakeAudio,
+    AudioContext: FakeAudioContext,
+    AudioNode: FakeAudioNode,
+  }
+  // One context was created before the gate installed; connecting a node later must still discover it.
+  const legacyContext = new FakeAudioContext()
+  const factory = new Function('window', 'return ' + plugin.carrier.focusGate())
+  assert.equal(factory(guestWindow), 'installed')
+  assert.equal(factory(guestWindow), 'already', 'the gate installs once per document')
+  assert.equal(guestWindow.__drgFocusGate, true)
+  assert.equal(typeof guestWindow.__drgSetActive, 'function')
+  // A playing Audio and a running WebAudio context are owned by the remote side while it is focused.
+  const first = new guestWindow.Audio('tone')
+  mediaElements.push(first)
+  void first.play()
+  assert.equal(first.paused, false)
+  assert.equal(first.playCalls, 1)
+  const context = new guestWindow.AudioContext()
+  assert.equal(context.state, 'running')
+  const legacyNode = new FakeAudioNode()
+  legacyNode.context = legacyContext
+  legacyNode.connect()
+  // Local focus wins: playing media pauses and running contexts suspend.
+  assert.equal(guestWindow.__drgSetActive(false), false)
+  assert.equal(first.paused, true)
+  assert.equal(first.pauseCalls, 1)
+  assert.equal(context.state, 'suspended')
+  assert.equal(context.suspendCalls, 1)
+  assert.equal(legacyContext.state, 'suspended', 'a pre-existing context is suspended once discovered')
+  assert.equal(legacyContext.suspendCalls, 1)
+  // Sounds requested while the remote side is inactive do not start, but are remembered for its return.
+  const second = new guestWindow.Audio('later')
+  mediaElements.push(second)
+  void second.play()
+  assert.equal(second.paused, true)
+  assert.equal(second.playCalls, 0)
+  const laterContext = new guestWindow.AudioContext()
+  assert.equal(laterContext.state, 'suspended')
+  assert.equal(laterContext.suspendCalls, 1)
+  assert.equal(guestWindow.__drgSetActive(true), true)
+  assert.equal(first.paused, false, 'the originally playing media resumes')
+  assert.equal(first.playCalls, 2)
+  assert.equal(second.paused, false, 'the deferred sound starts on return')
+  assert.equal(second.playCalls, 1)
+  assert.equal(context.state, 'running')
+  assert.equal(context.resumeCalls, 1)
+  assert.equal(legacyContext.state, 'running')
+  assert.equal(legacyContext.resumeCalls, 1)
+  assert.equal(laterContext.state, 'running')
+  assert.equal(laterContext.resumeCalls, 1)
+  // A user pause is not overridden by the next focus return.
+  first.pause()
+  assert.equal(guestWindow.__drgSetActive(false), false)
+  assert.equal(guestWindow.__drgSetActive(true), true)
+  assert.equal(first.paused, true)
+  assert.equal(first.playCalls, 2)
+  // An autoplay started outside play() is still paused by the capture play listener while inactive.
+  guestWindow.__drgSetActive(false)
+  const autoplay = makeMedia()
+  autoplay.paused = false
+  const playHandlers = document.listeners.play || []
+  assert.ok(playHandlers.length > 0)
+  for (const handler of playHandlers) handler({ target: autoplay })
+  assert.equal(autoplay.paused, true)
+  // Focusing the guest document reports the remote side to the host bridge.
+  for (const handler of windowListeners.focus || []) handler({})
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), { action: 'focus-side', active: true })
+})
+
+test('local focus suspends remote audio and guest focus reports return it; remote notifications still toast once', async () => {
+  const calls = []
+  const { local, doc, frame, frameWindow, face } = await framedCarrier({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const body = JSON.parse(String(init && init.body))
+      if (body.probe === true) return okAnswer({ ok: true, granted: true })
+      return okAnswer({ ok: true, delivered: true })
+    },
+  })
+  try {
+    assert.equal(frameWindow.__drgFocusGate, true, 'the browser carrier installs the same audio gate')
+    assert.equal(typeof frameWindow.__drgSetActive, 'function')
+    const activeStates = []
+    const nativeSetActive = frameWindow.__drgSetActive
+    frameWindow.__drgSetActive = (active) => {
+      activeStates.push(active)
+      return nativeSetActive(active)
+    }
+    const focusEvents = []
+    frame.focus = () => focusEvents.push('frame')
+    frame.blur = () => focusEvents.push('frame-blur')
+    frameWindow.focus = () => focusEvents.push('window')
+    frameWindow.blur = () => focusEvents.push('window-blur')
+    // A local control takes focus: the remote guest is blurred and its audio gate deactivated.
+    doc.listeners.focusin({ target: fakeNode('button') })
+    assert.deepEqual(activeStates, [false])
+    assert.ok(focusEvents.includes('frame-blur') && focusEvents.includes('window-blur'))
+    // A remote notification still becomes exactly one Windows toast and never an in-page duplicate.
+    const before = calls.filter((call) => call.url.endsWith('/notifications')).length
+    new frameWindow.Notification('Background finished', { body: 'while local is focused', tag: 'bg-task' })
+    await settle(30)
+    const sent = calls
+      .filter((call) => call.url.endsWith('/notifications'))
+      .map((call) => JSON.parse(String(call.init.body)))
+    assert.equal(sent.length, before + 1)
+    assert.deepEqual(sent.at(-1), {
+      title: 'Background finished',
+      body: 'while local is focused',
+      tag: 'bg-task',
+      silent: false,
+    })
+    assert.equal(face.toolStore.take(), null, 'the toast is not duplicated as a shell notice')
+    // Clicking/focusing the guest reports focus-side through the capability bridge and takes ownership back.
+    frameWindow.__drgBridgeSink({ action: 'focus-side', active: true })
+    assert.deepEqual(activeStates, [false, true])
+    assert.ok(focusEvents.includes('frame') && focusEvents.includes('window'))
+    // Returning to local releases the audio gate again.
+    local.carrier.hide()
+    assert.equal(activeStates.at(-1), false)
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('window blur and visibility hidden let the shown desktop guest sound and refocus restores remoteFocus', async () => {
+  const listeners = {}
+  const { doc, local } = takeoverPage({ windowListeners: listeners })
+  const created = []
+  const originalCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag)
+    if (tag === 'webview') {
+      node.focusCalls = 0
+      node.blurCalls = 0
+      node.audioMuted = []
+      node.focus = () => {
+        node.focusCalls += 1
+      }
+      node.blur = () => {
+        node.blurCalls += 1
+      }
+      node.matches = () => false
+      node.setAudioMuted = (muted) => node.audioMuted.push(muted)
+      created.push(node)
+    }
+    return node
+  }
+  const blurWindow = () => {
+    for (const handler of listeners.blur || []) handler({})
+  }
+  const focusWindow = () => {
+    for (const handler of listeners.focus || []) handler({})
+  }
+  const setHidden = (hidden) => {
+    doc.hidden = hidden
+    if (typeof doc.listeners.visibilitychange === 'function') doc.listeners.visibilitychange({})
+  }
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const viewA = created[0]
+    const callsA = guestScripts(viewA, () => 'ok')
+    fire(viewA, 'did-stop-loading')
+    await settle(10)
+    // The last focus is a local control: the guest's audio gate is closed.
+    const localInput = fakeNode('input')
+    doc.activeElement = localInput
+    doc.listeners.focusin({ target: localInput })
+    assert.equal(viewA.audioMuted.at(-1), true)
+    const focusCallsBefore = viewA.focusCalls
+    // Alt-Tab / minimize: the shown guest may sound again, without taking focus or keys back.
+    blurWindow()
+    assert.equal(viewA.audioMuted.at(-1), false)
+    assert.ok(ranScript(callsA, '__drgSetActive(true)'))
+    assert.equal(viewA.focusCalls, focusCallsBefore, 'window blur never steals focus')
+    doc.listeners.focusin({ target: fakeNode('button') })
+    assert.equal(viewA.audioMuted.at(-1), false, 'a background focus change keeps guest audio allowed')
+    callsA.length = 0
+    // Back in front with the local input still focused: audio follows remoteFocus again (closed).
+    focusWindow()
+    assert.equal(viewA.audioMuted.at(-1), true)
+    assert.ok(ranScript(callsA, '__drgSetActive(false)'))
+    assert.equal(viewA.focusCalls, focusCallsBefore, 'the focused local control keeps its keys')
+    // The same rule applies to visibilitychange hidden / visible.
+    setHidden(true)
+    assert.equal(viewA.audioMuted.at(-1), false)
+    setHidden(false)
+    assert.equal(viewA.audioMuted.at(-1), true)
+    // Last focus inside the guest: blur and hidden keep it active; returning keeps it active.
+    doc.activeElement = viewA
+    doc.listeners.focusin({ target: viewA })
+    assert.equal(viewA.audioMuted.at(-1), false)
+    setHidden(true)
+    assert.equal(viewA.audioMuted.at(-1), false)
+    setHidden(false)
+    assert.equal(viewA.audioMuted.at(-1), false)
+    blurWindow()
+    assert.equal(viewA.audioMuted.at(-1), false)
+    doc.activeElement = viewA
+    focusWindow()
+    assert.equal(viewA.audioMuted.at(-1), false)
+    // Hidden guests (switched away, then the whole overlay hidden) stay muted through blur and hidden.
+    await local.carrier.open({ hostId: 'h_b', url: 'http://127.0.0.1:43210/?token=b' })
+    const viewB = created[1]
+    assert.equal(viewA.audioMuted.at(-1), true, 'switching mutes the previous guest')
+    local.carrier.hide()
+    assert.equal(viewB.audioMuted.at(-1), true, 'hiding mutes the last guest')
+    const mutedA = viewA.audioMuted.length
+    const mutedB = viewB.audioMuted.length
+    blurWindow()
+    setHidden(true)
+    assert.equal(viewA.audioMuted.length, mutedA, 'blur never wakes a hidden guest')
+    assert.equal(viewB.audioMuted.length, mutedB, 'blur never wakes a hidden guest')
+    assert.equal(viewA.audioMuted.at(-1), true)
+    assert.equal(viewB.audioMuted.at(-1), true)
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('window blur and visibility hidden let the shown framed guest sound; refocus follows remoteFocus again', async () => {
+  const listeners = {}
+  const { local, doc, frame, frameWindow } = await framedCarrier({ windowListeners: listeners })
+  try {
+    const states = []
+    const nativeSetActive = frameWindow.__drgSetActive
+    frameWindow.__drgSetActive = (active) => {
+      states.push(active)
+      return nativeSetActive(active)
+    }
+    const blurWindow = () => {
+      for (const handler of listeners.blur || []) handler({})
+    }
+    const focusWindow = () => {
+      for (const handler of listeners.focus || []) handler({})
+    }
+    const setHidden = (hidden) => {
+      doc.hidden = hidden
+      if (typeof doc.listeners.visibilitychange === 'function') doc.listeners.visibilitychange({})
+    }
+    const localInput = fakeNode('input')
+    doc.activeElement = localInput
+    doc.listeners.focusin({ target: localInput })
+    assert.deepEqual(states, [false])
+    blurWindow()
+    assert.equal(states.at(-1), true, 'the shown framed guest sounds while the window is blurred')
+    focusWindow()
+    assert.equal(states.at(-1), false, 'refocus restores the local-focus mute')
+    setHidden(true)
+    assert.equal(states.at(-1), true, 'hidden/minimized allows the guest audio')
+    setHidden(false)
+    assert.equal(states.at(-1), false, 'visible restores the local-focus mute')
+    // A guest document reloaded while the window is hidden gets the same window-level active state.
+    setHidden(true)
+    const reloadStates = []
+    let reloadGate = null
+    delete frameWindow.__drgFocusGate
+    delete frameWindow.__drgSetActive
+    Object.defineProperty(frameWindow, '__drgSetActive', {
+      configurable: true,
+      get: () => reloadGate,
+      set: (fn) => {
+        reloadGate = (active) => {
+          reloadStates.push(active)
+          return fn(active)
+        }
+      },
+    })
+    fire(frame, 'load', {})
+    assert.deepEqual(reloadStates, [true], 'a reloaded gate stays active while the window is hidden')
+    setHidden(false)
+    assert.deepEqual(reloadStates, [true, false], 'visible restores the remoteFocus gate state')
+    // Returning to local hides the carrier: later blur/visibility never re-activates it.
+    local.carrier.hide()
+    const reloadBefore = reloadStates.length
+    blurWindow()
+    setHidden(true)
+    assert.equal(reloadStates.length, reloadBefore)
+    assert.equal(reloadStates.at(-1), false)
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the desktop shell routes web links refused as new windows to the Windows browser and ignores same-origin routes', async () => {
+  const doc = fakeDocument({ captionHeight: '40px' })
+  const opened = []
+  const released = []
+  const offs = []
+  let subscribed = null
+  const local = loadClientPlugin({
+    document: doc,
+    open: (...args) => opened.push(args),
+    desktop: {
+      protocolVersion: 1,
+      browser: {
+        acquire: async () => ({ lease: 'lease-1', partition: 'persist:test' }),
+        release: async (lease) => released.push(lease),
+        onOpenRequested: (lease, listener) => {
+          subscribed = { lease, listener }
+          return () => offs.push(lease)
+        },
+      },
+    },
+  })
+  const { face } = faceOf(local)
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    assert.ok(subscribed, 'the carrier must subscribe to lease-scoped open requests')
+    assert.equal(subscribed.lease, 'lease-1')
+    subscribed.listener('https://example.com/from-shell')
+    assert.deepEqual(opened.at(-1), ['https://example.com/from-shell', '_blank', 'noopener,noreferrer'])
+    subscribed.listener(CARRIER_URL)
+    assert.equal(opened.length, 1, 'a same-origin remote route stays inside the framed app')
+    assert.equal(face.toolStore.take(), null)
+    subscribed.listener('javascript:alert(1)')
+    assert.equal(opened.length, 1, 'unsafe URLs never reach the local browser')
+    assert.deepEqual(
+      { ...face.toolStore.take() },
+      { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+    )
+    await local.carrier.close()
+    assert.deepEqual(offs, ['lease-1'], 'closing the carrier unsubscribes its listener')
+    assert.deepEqual(released, ['lease-1'])
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('external link capture in the framed app covers race-free clicks while keeping login and same-origin popups native', async () => {
+  const { frameWindow, opened, frameNative, face } = await framedCarrier()
+  const external = clickLink(frameWindow, 'https://example.com/from-anchor')
+  assert.equal(external.prevented, true, 'the capture runs before the page handler')
+  assert.equal(external.stopped, true)
+  assert.deepEqual(opened.at(-1), ['https://example.com/from-anchor', '_blank', 'noopener,noreferrer'])
+  const before = opened.length
+  const credential = clickLink(frameWindow, 'https://user:secret@example.com/private')
+  assert.equal(credential.prevented, true, 'credential URLs are refused, not navigated in the remote frame')
+  assert.equal(opened.length, before, 'no credential URL reaches the local browser')
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+  // Same-origin relative and absolute popups stay in the framed document rather than opening the Windows browser.
+  const nativeCalls = frameNative.length
+  assert.equal(frameWindow.open('/sessions/current').native, true)
+  assert.equal(frameWindow.open('http://127.0.0.1:1/dsh-remote-go/remote/h_a/settings').native, true)
+  assert.equal(frameNative.length, nativeCalls + 2)
+  assert.equal(opened.length, before)
+  // about:blank remains the account login popup skeleton.
+  assert.equal(frameWindow.open('about:blank').native, true)
+})
+
+test('an unavailable local browser surfaces a visible notice instead of silently dropping an allowed link', async () => {
+  const { frameWindow, face } = await framedCarrier({ open: null })
+  frameWindow.__drgBridgeSink({ action: 'open-external', url: 'https://example.com/still-allowed' })
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+})
+
+test('the capability bridge replaces Web Notification, routes permission and delivery, and wraps service-worker notifications', async () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const factory = new Function('window', 'return ' + local.carrier.capabilities())
+  class FakeServiceWorkerRegistration {}
+  FakeServiceWorkerRegistration.prototype.showNotification = function () {}
+  const guestWindow = {
+    document: fakeFrameDocument(),
+    innerHeight: 800,
+    URL,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    location: { origin: 'http://127.0.0.1:2', href: 'http://127.0.0.1:2/' },
+    ServiceWorkerRegistration: FakeServiceWorkerRegistration,
+    open: () => null,
+  }
+  assert.equal(factory(guestWindow), 'installed')
+  assert.equal(guestWindow.Notification.permission, 'granted')
+  const first = new guestWindow.Notification('Build finished', { body: 'All tests passed', tag: 'build' })
+  assert.equal(first.title, 'Build finished')
+  assert.equal(first.body, 'All tests passed')
+  assert.equal(first.tag, 'build')
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'Build finished',
+    body: 'All tests passed',
+    tag: 'build',
+    silent: false,
+  })
+  const quiet = new guestWindow.Notification('Quiet build', { body: 'No chime', tag: 'quiet', silent: true })
+  assert.equal(quiet.silent, true)
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'Quiet build',
+    body: 'No chime',
+    tag: 'quiet',
+    silent: true,
+  })
+  new guestWindow.Notification('Loud build', { body: 'Chime', tag: 'loud', silent: 'yes' })
+  assert.equal(guestWindow.__drgBridgeQueue.at(-1).silent, false, 'only boolean true silences a toast')
+  const queued = guestWindow.__drgBridgeQueue.length
+  new guestWindow.Notification('', { body: '' })
+  assert.equal(guestWindow.__drgBridgeQueue.length, queued, 'an empty notification is not sent to the OS')
+  const pending = guestWindow.Notification.requestPermission()
+  const probe = guestWindow.__drgBridgeQueue.find((entry) => entry.granted === true)
+  assert.ok(probe && typeof probe.id === 'string', 'permission probes carry a reply id')
+  assert.equal(guestWindow.__drgCapabilityReply({ id: probe.id, ok: true, granted: true }), true)
+  assert.equal(await pending, 'granted')
+  const denied = guestWindow.Notification.requestPermission(() => {})
+  const probe2 = guestWindow.__drgBridgeQueue.filter((entry) => entry.granted === true).at(-1)
+  guestWindow.__drgCapabilityReply({ id: probe2.id, ok: true, granted: false })
+  assert.equal(await denied, 'denied')
+  await FakeServiceWorkerRegistration.prototype.showNotification('SW title', { body: 'SW body', tag: 'sw' })
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'SW title',
+    body: 'SW body',
+    tag: 'sw',
+    silent: false,
+  })
+  await FakeServiceWorkerRegistration.prototype.showNotification('SW quiet', {
+    body: 'quiet',
+    tag: 'swq',
+    silent: true,
+  })
+  assert.equal(guestWindow.__drgBridgeQueue.at(-1).silent, true, 'service-worker options pass silent through')
+})
+
+test('the browser carrier routes Notification permission and delivery through the Host API', async () => {
+  const calls = []
+  const { frameWindow, face } = await framedCarrier({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const body = JSON.parse(String(init && init.body))
+      if (body.probe === true) return okAnswer({ ok: true, granted: true })
+      return okAnswer({ ok: true, delivered: true })
+    },
+  })
+  const granted = await frameWindow.Notification.requestPermission()
+  assert.equal(granted, 'granted')
+  const notificationCalls = () => calls.filter((call) => call.url.endsWith('/notifications'))
+  assert.equal(notificationCalls().length, 1, 'permission probes use the local notification endpoint')
+  assert.deepEqual(JSON.parse(notificationCalls()[0].init.body), { probe: true })
+  new frameWindow.Notification('Task finished', { body: 'Ready to review', tag: 'task-done' })
+  await settle(30)
+  const sent = notificationCalls().map((call) => JSON.parse(call.init.body))
+  assert.deepEqual(sent.at(-1), {
+    title: 'Task finished',
+    body: 'Ready to review',
+    tag: 'task-done',
+    silent: false,
+  })
+  assert.equal(face.toolStore.take(), null, 'a successful system notification is not duplicated as an in-page notice')
+  new frameWindow.Notification('Quiet task', { body: 'Ready to review', tag: 'task-done', silent: true })
+  await settle(30)
+  const sentQuiet = calls
+    .filter((call) => call.url.endsWith('/notifications'))
+    .map((call) => JSON.parse(call.init.body))
+  assert.deepEqual(sentQuiet.at(-1), {
+    title: 'Quiet task',
+    body: 'Ready to review',
+    tag: 'task-done',
+    silent: true,
+  })
+})
+
+test('a Host without Windows notification support denies permission and never shows a toast', async () => {
+  const calls = []
+  const { frameWindow } = await framedCarrier({
+    fetch: async (url, init) => {
+      const body = JSON.parse(String(init && init.body))
+      if (String(url).endsWith('/notifications')) calls.push(body)
+      if (body.probe === true) return okAnswer({ ok: true, granted: false })
+      return okAnswer({ ok: true, delivered: false, reason: 'unsupported' })
+    },
+  })
+  assert.equal(await frameWindow.Notification.requestPermission(), 'denied')
+  assert.deepEqual(calls[0], { probe: true })
+  new frameWindow.Notification('Ignored on unsupported host', { body: 'No toast' })
+  await settle(30)
+  assert.equal(calls.at(-1).title, 'Ignored on unsupported host')
+})
+
+test('session title mount replaces only fallback labels and observes rows that mount later', () => {
+  const client = loadClientPlugin()
+  const rows = []
+  const makeRow = (id, text) => {
+    const title = { textContent: text }
+    const row = {
+      getAttribute: (name) => (name === 'data-row-key' ? 'session:' + id : null),
+      querySelector: () => title,
+    }
+    rows.push(row)
+    return { row, title }
+  }
+  const unnamed = makeRow('session-a', '未命名')
+  const named = makeRow('session-named', '已有正常标题')
+  const untitled = makeRow('session-u', 'Untitled')
+  const hant = makeRow('session-z', '無標題')
+  const missing = makeRow('session-missing', '未命名')
+  let observerCallback = null
+  const win = {
+    document: {
+      documentElement: {},
+      querySelectorAll: (selector) => (selector === '[data-row-key^="session:"]' ? rows : []),
+    },
+    requestAnimationFrame: (callback) => callback(),
+    MutationObserver: class {
+      constructor(callback) {
+        observerCallback = callback
+      }
+      observe() {}
+    },
+  }
+  assert.equal(
+    client.__test.mountSessionTitles(
+      win,
+      {
+        'session-a': '恢复标题 A',
+        'session-u': 'Recovered U',
+        'session-z': '恢復標題 Z',
+        'session-named': '不得覆盖已有标题',
+        'session-missing': '',
+      },
+      [],
+    ),
+    'ok',
+  )
+  assert.equal(unnamed.title.textContent, '恢复标题 A')
+  assert.equal(untitled.title.textContent, 'Recovered U')
+  assert.equal(hant.title.textContent, '恢復標題 Z')
+  assert.equal(named.title.textContent, '已有正常标题', 'existing normal titles are never rewritten')
+  assert.equal(missing.title.textContent, '未命名', 'a session without a recovered title stays unnamed')
+  assert.equal(typeof observerCallback, 'function')
+  const late = makeRow('session-a', '未命名')
+  observerCallback()
+  assert.equal(late.title.textContent, '恢复标题 A', 'rows mounted after the fetch receive the cached recovered title')
+  assert.equal(named.title.textContent, '已有正常标题')
+})
+
+test('session title scan and poll skip requested or named rows and request each unnamed id once', async () => {
+  const requests = []
+  const client = loadClientPlugin({
+    fetch: async (url, init) => {
+      requests.push({ url: String(url), body: JSON.parse(String(init && init.body)) })
+      return okAnswer({ ok: true, titles: { 'session-a': 'Recovered A' } })
+    },
+  })
+  const scanRows = [
+    { getAttribute: () => 'session:session-a', querySelector: () => ({ textContent: '未命名' }) },
+    { getAttribute: () => 'session:session-b', querySelector: () => ({ textContent: '未命名' }) },
+    { getAttribute: () => 'session:session-named', querySelector: () => ({ textContent: '已有标题' }) },
+  ]
+  const scanned = vm.runInNewContext(client.__test.SESSION_TITLE_SCAN_SCRIPT, {
+    window: { __drgSessionTitles: { requested: { 'session-a': true }, titles: {} } },
+    document: { querySelectorAll: () => scanRows },
+  })
+  assert.deepEqual(JSON.parse(scanned), ['session-b'], 'guest scan skips requested and named rows')
+
+  const installs = []
+  const entry = {
+    hostId: 'h_a',
+    titleBackfillRequested: {},
+    titleBackfillTitles: {},
+    titleBackfillBusy: false,
+    view: {
+      executeJavaScript: async (code) => {
+        if (code.includes('var rows=document.querySelectorAll')) return JSON.stringify(['session-a', 'session-b'])
+        if (code.includes('function mountSessionTitles')) {
+          installs.push(code)
+          return 'ok'
+        }
+        return ''
+      },
+    },
+  }
+  await client.__test.pollDesktopSessionTitles(entry)
+  assert.equal(requests.length, 1)
+  assert.ok(requests[0].url.endsWith('/hosts/h_a/session-titles'))
+  assert.deepEqual(requests[0].body, { ids: ['session-a', 'session-b'] })
+  assert.equal(entry.titleBackfillRequested['session-a'], true)
+  assert.equal(entry.titleBackfillRequested['session-b'], true)
+  assert.equal(entry.titleBackfillBusy, false)
+  assert.equal(installs.length, 1)
+  assert.ok(installs[0].includes('Recovered A'))
+  assert.ok(installs[0].includes('session-b'), 'requested ids reach the guest even when no title was recovered')
+  await client.__test.pollDesktopSessionTitles(entry)
+  assert.equal(requests.length, 1, 'a stale scan cannot request the same ids again')
+})
+
+test('desktop title backfill timer is cleared when the carrier closes', async () => {
+  const intervals = []
+  const cleared = []
+  const doc = fakeDocument()
+  const local = loadClientPlugin({
+    document: doc,
+    desktop: desktopBridge([], []),
+    fetch: async () => okAnswer({ ok: true, titles: {} }),
+    setInterval: (callback, ms) => {
+      intervals.push({ id: intervals.length + 1, callback, ms })
+      return intervals.length
+    },
+    clearInterval: (handle) => cleared.push(handle),
+  })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    guestScripts(view, (code) => {
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code.includes('var rows=document.querySelectorAll')) return '[]'
+      if (code.includes('TAKE_INTENTS')) return []
+      return 'ok'
+    })
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    const started = await eventually(() => intervals.some((entry) => entry.ms === 1200))
+    assert.equal(started, true, 'the desktop title backfill timer starts after the guest scripts install')
+    const titleTimer = intervals.find((entry) => entry.ms === 1200)
+    await local.carrier.close()
+    assert.ok(cleared.includes(titleTimer.id), 'closing the carrier clears the title backfill timer')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the desktop shell routes web links refused as new windows to the Windows browser and ignores same-origin routes', async () => {
+  const doc = fakeDocument({ captionHeight: '40px' })
+  const opened = []
+  const released = []
+  const offs = []
+  let subscribed = null
+  const local = loadClientPlugin({
+    document: doc,
+    open: (...args) => opened.push(args),
+    desktop: {
+      protocolVersion: 1,
+      browser: {
+        acquire: async () => ({ lease: 'lease-1', partition: 'persist:test' }),
+        release: async (lease) => released.push(lease),
+        onOpenRequested: (lease, listener) => {
+          subscribed = { lease, listener }
+          return () => offs.push(lease)
+        },
+      },
+    },
+  })
+  const { face } = faceOf(local)
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    assert.ok(subscribed, 'the carrier must subscribe to lease-scoped open requests')
+    assert.equal(subscribed.lease, 'lease-1')
+    subscribed.listener('https://example.com/from-shell')
+    assert.deepEqual(opened.at(-1), ['https://example.com/from-shell', '_blank', 'noopener,noreferrer'])
+    subscribed.listener(CARRIER_URL)
+    assert.equal(opened.length, 1, 'a same-origin remote route stays inside the framed app')
+    assert.equal(face.toolStore.take(), null)
+    subscribed.listener('javascript:alert(1)')
+    assert.equal(opened.length, 1, 'unsafe URLs never reach the local browser')
+    assert.deepEqual(
+      { ...face.toolStore.take() },
+      { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+    )
+    await local.carrier.close()
+    assert.deepEqual(offs, ['lease-1'], 'closing the carrier unsubscribes its listener')
+    assert.deepEqual(released, ['lease-1'])
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('external link capture in the framed app covers race-free clicks while keeping login and same-origin popups native', async () => {
+  const { frameWindow, opened, frameNative, face } = await framedCarrier()
+  const external = clickLink(frameWindow, 'https://example.com/from-anchor')
+  assert.equal(external.prevented, true, 'the capture runs before the page handler')
+  assert.equal(external.stopped, true)
+  assert.deepEqual(opened.at(-1), ['https://example.com/from-anchor', '_blank', 'noopener,noreferrer'])
+  const before = opened.length
+  const credential = clickLink(frameWindow, 'https://user:secret@example.com/private')
+  assert.equal(credential.prevented, true, 'credential URLs are refused, not navigated in the remote frame')
+  assert.equal(opened.length, before, 'no credential URL reaches the local browser')
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+  // Same-origin relative and absolute popups stay in the framed document rather than opening the Windows browser.
+  const nativeCalls = frameNative.length
+  assert.equal(frameWindow.open('/sessions/current').native, true)
+  assert.equal(frameWindow.open('http://127.0.0.1:1/dsh-remote-go/remote/h_a/settings').native, true)
+  assert.equal(frameNative.length, nativeCalls + 2)
+  assert.equal(opened.length, before)
+  // about:blank remains the account login popup skeleton.
+  assert.equal(frameWindow.open('about:blank').native, true)
+})
+
+test('an unavailable local browser surfaces a visible notice instead of silently dropping an allowed link', async () => {
+  const { frameWindow, face } = await framedCarrier({ open: null })
+  frameWindow.__drgBridgeSink({ action: 'open-external', url: 'https://example.com/still-allowed' })
+  assert.deepEqual(
+    { ...face.toolStore.take() },
+    { kind: 'notice', tone: 'error', text: '无法打开这个链接：只支持 http 或 https 外链。' },
+  )
+})
+
+test('the capability bridge replaces Web Notification, routes permission and delivery, and wraps service-worker notifications', async () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const factory = new Function('window', 'return ' + local.carrier.capabilities())
+  class FakeServiceWorkerRegistration {}
+  FakeServiceWorkerRegistration.prototype.showNotification = function () {}
+  const guestWindow = {
+    document: fakeFrameDocument(),
+    innerHeight: 800,
+    URL,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    location: { origin: 'http://127.0.0.1:2', href: 'http://127.0.0.1:2/' },
+    ServiceWorkerRegistration: FakeServiceWorkerRegistration,
+    open: () => null,
+  }
+  assert.equal(factory(guestWindow), 'installed')
+  assert.equal(guestWindow.Notification.permission, 'granted')
+  const first = new guestWindow.Notification('Build finished', { body: 'All tests passed', tag: 'build' })
+  assert.equal(first.title, 'Build finished')
+  assert.equal(first.body, 'All tests passed')
+  assert.equal(first.tag, 'build')
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'Build finished',
+    body: 'All tests passed',
+    tag: 'build',
+    silent: false,
+  })
+  const queued = guestWindow.__drgBridgeQueue.length
+  new guestWindow.Notification('', { body: '' })
+  assert.equal(guestWindow.__drgBridgeQueue.length, queued, 'an empty notification is not sent to the OS')
+  const pending = guestWindow.Notification.requestPermission()
+  const probe = guestWindow.__drgBridgeQueue.find((entry) => entry.granted === true)
+  assert.ok(probe && typeof probe.id === 'string', 'permission probes carry a reply id')
+  assert.equal(guestWindow.__drgCapabilityReply({ id: probe.id, ok: true, granted: true }), true)
+  assert.equal(await pending, 'granted')
+  const denied = guestWindow.Notification.requestPermission(() => {})
+  const probe2 = guestWindow.__drgBridgeQueue.filter((entry) => entry.granted === true).at(-1)
+  guestWindow.__drgCapabilityReply({ id: probe2.id, ok: true, granted: false })
+  assert.equal(await denied, 'denied')
+  await FakeServiceWorkerRegistration.prototype.showNotification('SW title', { body: 'SW body', tag: 'sw' })
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'SW title',
+    body: 'SW body',
+    tag: 'sw',
+    silent: false,
+  })
+})
+
+test('the browser carrier routes Notification permission and delivery through the Host API', async () => {
+  const calls = []
+  const { frameWindow, face } = await framedCarrier({
+    fetch: async (url, init) => {
+      calls.push({ url: String(url), init })
+      const body = JSON.parse(String(init && init.body))
+      if (body.probe === true) return okAnswer({ ok: true, granted: true })
+      return okAnswer({ ok: true, delivered: true })
+    },
+  })
+  const granted = await frameWindow.Notification.requestPermission()
+  assert.equal(granted, 'granted')
+  const notificationCalls = calls.filter((call) => call.url.endsWith('/notifications'))
+  assert.ok(notificationCalls.length >= 1, 'permission probes use the local notification endpoint')
+  assert.deepEqual(JSON.parse(notificationCalls[0].init.body), { probe: true })
+  new frameWindow.Notification('Task finished', { body: 'Ready to review', tag: 'task-done' })
+  await settle(30)
+  const sent = calls.filter((call) => call.url.endsWith('/notifications')).map((call) => JSON.parse(call.init.body))
+  assert.deepEqual(sent.at(-1), {
+    title: 'Task finished',
+    body: 'Ready to review',
+    tag: 'task-done',
+    silent: false,
+  })
+  assert.equal(face.toolStore.take(), null, 'a successful system notification is not duplicated as an in-page notice')
+})
+
+test('a Host without Windows notification support denies permission and never shows a toast', async () => {
+  const calls = []
+  const { frameWindow } = await framedCarrier({
+    fetch: async (url, init) => {
+      const body = JSON.parse(String(init && init.body))
+      if (String(url).endsWith('/notifications')) calls.push(body)
+      if (body.probe === true) return okAnswer({ ok: true, granted: false })
+      return okAnswer({ ok: true, delivered: false, reason: 'unsupported' })
+    },
+  })
+  assert.equal(await frameWindow.Notification.requestPermission(), 'denied')
+  assert.deepEqual(calls[0], { probe: true })
+  new frameWindow.Notification('Ignored on unsupported host', { body: 'No toast' })
+  await settle(30)
+  assert.equal(calls.at(-1).title, 'Ignored on unsupported host')
 })

@@ -11,6 +11,7 @@ test('settings defaults and host-entry sanitization survive malformed input', ()
   assert.equal(settings.saveTokens, false)
   assert.equal(settings.autoReconnect.enabled, true)
   assert.equal(settings.bootstrap.profile, 'web')
+  assert.equal(settings.bootstrap.nodeVersion, 'auto')
   assert.equal('remoteDir' in settings.bootstrap, false)
   // The retired presentation mode is gone from settings entirely.
   assert.equal('windowMode' in settings, false)
@@ -28,6 +29,7 @@ test('settings defaults and host-entry sanitization survive malformed input', ()
   assert.equal(recovered.defaultKeyPath, '~/.ssh/id_rsa')
   assert.deepEqual(recovered.autoReconnect, { enabled: true, maxAttempts: 0, baseDelayMs: 100 })
   assert.deepEqual([recovered.language, recovered.bootstrap.profile], ['auto', 'web'])
+  assert.equal(recovered.bootstrap.nodeVersion, 'auto')
   assert.equal('remoteDir' in recovered.bootstrap, false)
   assert.deepEqual(sanitizeSettings('garbage'), defaultSettings())
   const heartbeatOf = (value) => sanitizeSettings({ remoteHeartbeat: value }).remoteHeartbeat
@@ -38,6 +40,27 @@ test('settings defaults and host-entry sanitization survive malformed input', ()
   assert.equal(heartbeatOf({ intervalSec: 9999 }).intervalSec, 600)
   assert.equal(heartbeatOf({ intervalSec: 'nope' }).intervalSec, 30)
   assert.equal(heartbeatOf('off').enabled, true)
+})
+
+test('bootstrap.nodeVersion accepts auto/latest or a complete stable version and defaults safely', () => {
+  assert.equal(sanitizeSettings({}).bootstrap.nodeVersion, 'auto')
+  // Older persisted settings without the new field stay valid and default to auto.
+  assert.deepEqual(sanitizeSettings({ bootstrap: { profile: 'web' } }).bootstrap, {
+    profile: 'web',
+    nodeVersion: 'auto',
+  })
+  assert.equal(sanitizeSettings({ bootstrap: { nodeVersion: '26.15.1' } }).bootstrap.nodeVersion, '26.15.1')
+  assert.equal(sanitizeSettings({ bootstrap: { nodeVersion: 'v26.15.1' } }).bootstrap.nodeVersion, '26.15.1')
+  assert.equal(sanitizeSettings({ bootstrap: { nodeVersion: '24.22.3' } }).bootstrap.nodeVersion, '24.22.3')
+  assert.equal(sanitizeSettings({ bootstrap: { nodeVersion: 'latest' } }).bootstrap.nodeVersion, 'auto')
+  assert.equal(sanitizeSettings({ bootstrap: { nodeVersion: 'AUTO' } }).bootstrap.nodeVersion, 'auto')
+  for (const invalid of ['', '26.x', '26.15.1-rc.1', 'not-a-version', 26.15, null]) {
+    assert.equal(
+      sanitizeSettings({ bootstrap: { nodeVersion: invalid } }).bootstrap.nodeVersion,
+      'auto',
+      String(invalid),
+    )
+  }
 })
 
 test('sanitizeHostEntry validates a first host, keeps existing values and fills defaults', () => {

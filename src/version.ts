@@ -112,6 +112,15 @@ export function versionParity(localVersion: string | null, remoteVersion: string
   }
 }
 
+/** Normalize the bootstrap.nodeVersion setting: 'auto' or a complete stable Node version. */
+export function normalizeNodeVersionSetting(input: unknown): string {
+  const text = typeof input === 'string' ? input.trim() : ''
+  if (text === '' || /^(auto|latest)$/i.test(text)) return 'auto'
+  const parsed = parseVersion(text)
+  if (!parsed || parsed.prerelease.length > 0) return 'auto'
+  return `${parsed.major}.${parsed.minor}.${parsed.patch}`
+}
+
 export const MIN_NODE_VERSION = '24.9.0'
 
 export function isNodeVersionSupported(version: string | null | undefined): boolean {

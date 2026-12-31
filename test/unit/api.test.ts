@@ -53,6 +53,9 @@ async function startApi(service, options = {}) {
     service,
     logger: { warn() {}, error() {} },
     diagnostics: options.diagnostics,
+    notify: options.notify,
+    notificationsSupported: options.notificationsSupported,
+    now: options.now,
   })
   server = http.createServer(api.handler)
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -396,6 +399,28 @@ apiTest('diagnose returns a redacted report', async (api, service) => {
   assert.ok(Array.isArray(result.json.report.checks))
 })
 
+apiTest(
+  'session-titles returns an empty map for a disconnected host and forwards valid polls',
+  async (api, service) => {
+    const host = await createHost(service)
+    const empty = await post(api.base, `/hosts/${host.id}/session-titles`, { ids: ['session-a'] })
+    assert.equal(empty.status, 200)
+    assert.deepEqual(empty.json, { ok: true, titles: {} })
+
+    const calls = []
+    service.getSessionTitles = async (id, ids) => {
+      calls.push({ id, ids })
+      return { 'session-a': 'Recovered title' }
+    }
+    const result = await post(api.base, `/hosts/${host.id}/session-titles`, {
+      ids: ['session-a', '../bad'],
+    })
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.json, { ok: true, titles: { 'session-a': 'Recovered title' } })
+    assert.deepEqual(calls, [{ id: host.id, ids: ['session-a', '../bad'] }])
+  },
+)
+
 apiTest('SSH alias discovery reads the local config through the service', async (api) => {
   const result = await call(api.base, '/ssh/aliases')
   assert.equal(result.status, 200)
@@ -478,8 +503,49 @@ apiTest('GET /version reports plugin and host versions', async (api) => {
   assert.equal(result.json.ok, true)
   assert.equal(result.json.hostVersion, HOST_VERSION)
   assert.equal(result.json.version, PLUGIN_VERSION)
-  // The contract version moves with the contract (docs/api.md): v2.14 adds orphan scanning/cleanup and the live-instances row.
-  assert.equal(result.json.apiVersion, '2.14')
+  // The contract version moves with the contract (docs/api.md): v2.18 adds command attach and remote management commands.
+  assert.equal(result.json.apiVersion, '2.18')
+})
+
+apiTest('command attach settings are validated by the API and exposed without leaking tokens', async (api, service) => {
+  const created = await post(api.base, '/hosts', {
+    host: {
+      name: 'VM',
+      address: 'test-host',
+      attach: {
+        mode: 'command',
+        command: '  dsh_web url --json  ',
+        restartCommand: ' dsh_web restart ',
+        stopCommand: ' dsh_web stop ',
+      },
+    },
+  })
+  assert.equal(created.status, 200)
+  assert.equal(created.json.host.attachMode, 'command')
+  assert.equal(created.json.host.attachCommand, 'dsh_web url --json')
+  assert.equal(created.json.host.restartCommand, 'dsh_web restart')
+  assert.equal(created.json.host.stopCommand, 'dsh_web stop')
+  assert.equal(created.json.host.attachUrl, null)
+  const state = await call(api.base, '/state')
+  assert.equal(state.json.state.hosts[0].attachCommand, 'dsh_web url --json')
+  assert.equal(state.json.state.hosts[0].restartCommand, 'dsh_web restart')
+  assert.equal(state.json.state.hosts[0].stopCommand, 'dsh_web stop')
+  assert.ok(!state.text.includes('token='))
+  const missing = await post(api.base, '/hosts', {
+    host: { name: 'Bad', address: 'test-host', attach: { mode: 'command' } },
+  })
+  assertRefusal(missing, 400, 'invalid-input')
+  assert.match(missing.json.error.detail.zh, /附着命令/)
+  const tooLong = await post(api.base, '/hosts', {
+    host: { name: 'Bad', address: 'test-host', attach: { mode: 'command', command: 'x'.repeat(1025) } },
+  })
+  assertRefusal(tooLong, 400, 'invalid-input')
+  assert.match(tooLong.json.error.detail.en, /at most 1024 characters/)
+  const badRestart = await post(api.base, '/hosts', {
+    host: { name: 'Bad', address: 'test-host', attach: { restartCommand: 'a\u0000b' } },
+  })
+  assertRefusal(badRestart, 400, 'invalid-input')
+  assert.equal(service.snapshot().hosts.length, 1)
 })
 // --- Audit regressions: each test proves a blocked behavior, not that a helper exists. ---
 
@@ -799,6 +865,93 @@ test('POST /hosts/:id/orphans lists candidates and POST /orphans/cleanup termina
     assert.deepEqual(cleaned.json.failed, [{ pid: 4242, reason: 'not-candidate' }])
     assert.deepEqual(cleaned.json.candidates, [])
     assert.deepEqual(stopped, [{ pid: 777, expectedStartTime: '10000' }])
+  } finally {
+    await api.close()
+    await service.shutdown()
+  }
+})
+test('the notification route probes, validates and delivers Windows toasts exactly once per duplicate window', async () => {
+  let supported = true
+  let clock = 1000
+  const sent = []
+  let outcome = { delivered: true }
+  const { service } = await makeTestService()
+  const api = await startApi(service, {
+    notificationsSupported: () => supported,
+    now: () => clock,
+    notify: async (input) => {
+      sent.push(input)
+      return outcome
+    },
+  })
+  try {
+    const probe = await post(api.base, '/notifications', { probe: true })
+    assert.equal(probe.status, 200)
+    assert.deepEqual(probe.json, { ok: true, delivered: false, granted: true })
+    assert.equal(sent.length, 0, 'a probe never shows a toast')
+    supported = false
+    const unsupportedProbe = await post(api.base, '/notifications', { probe: true })
+    assert.equal(unsupportedProbe.json.granted, false)
+    const unsupported = await post(api.base, '/notifications', { title: 'Still denied' })
+    assert.equal(unsupported.status, 200)
+    assert.deepEqual(
+      { delivered: unsupported.json.delivered, reason: unsupported.json.reason },
+      { delivered: false, reason: 'unsupported' },
+    )
+    assert.equal(sent.length, 0)
+    supported = true
+    const empty = await post(api.base, '/notifications', { title: ' \n\t ', body: '   ' })
+    assert.equal(empty.status, 400)
+    assert.equal(empty.json.ok, false)
+    assert.equal(empty.json.error.code, 'invalid-input')
+    assert.equal(sent.length, 0, 'an empty notification is refused before delivery')
+    const first = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+    })
+    assert.equal(first.status, 200)
+    assert.deepEqual(first.json, { ok: true, delivered: true, deduped: false })
+    assert.deepEqual(sent, [{ title: 'Build finished', body: 'All tests passed', tag: 'build', silent: false }])
+    clock = 2400
+    const duplicate = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+    })
+    assert.equal(duplicate.json.delivered, true)
+    assert.equal(duplicate.json.deduped, true)
+    assert.equal(sent.length, 1, 'the same notification in the same window is suppressed')
+    clock = 2501
+    const later = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+    })
+    assert.equal(later.json.deduped, false)
+    assert.equal(sent.length, 2, 'after the window the same copy is delivered again')
+    outcome = { delivered: false, reason: 'failed' }
+    clock = 9000
+    const failed = await post(api.base, '/notifications', { title: 'Failed toast', tag: 'build' })
+    assert.deepEqual(
+      { delivered: failed.json.delivered, reason: failed.json.reason },
+      { delivered: false, reason: 'failed' },
+    )
+    assert.equal(sent.length, 3)
+    outcome = { delivered: true }
+    const retried = await post(api.base, '/notifications', { title: 'Failed toast', tag: 'build' })
+    assert.equal(retried.json.delivered, true)
+    assert.equal(retried.json.deduped, false, 'a failed delivery is never treated as a duplicate')
+    assert.equal(sent.length, 4)
+    clock = 10000
+    const quiet = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+      silent: true,
+    })
+    assert.equal(quiet.json.delivered, true)
+    assert.equal(sent.at(-1).silent, true, 'an explicit silent request survives the route')
   } finally {
     await api.close()
     await service.shutdown()
