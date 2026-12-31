@@ -157,10 +157,31 @@ function setGuestAudioActive(entry: CarrierEntry, active: boolean) {
     }
   }
 }
+/** True while the whole shell window is blurred or hidden: guest sounds play even if local UI owns the keys. */
+let carrierWindowBlurred = false
+/** Whether the window is in the background: unfocused or hidden/minimized. */
+function carrierWindowInBackground(): boolean {
+  if (carrierWindowBlurred) return true
+  try {
+    return typeof document !== 'undefined' && document.hidden === true
+  } catch (_error) {
+    return false
+  }
+}
+/** One carrier's guest audio may sound while it is shown and either remote-focused or the whole window is backgrounded. */
+function carrierGuestAudioActive(entry: CarrierEntry): boolean {
+  if (carrierPool.current !== entry.hostId) return false
+  return entry.remoteFocus === true || carrierWindowInBackground()
+}
+/** Re-apply the window-level background state to the shown carrier without touching focus ownership or shortcuts. */
+function syncShownCarrierAudio() {
+  const entry = shownCarrier()
+  if (entry === null) return
+  setGuestAudioActive(entry, carrierGuestAudioActive(entry))
+}
 /** Re-apply the focus side after a guest document (re)load, when the old document's gate no longer exists. */
 function syncCarrierGuestFocus(entry: CarrierEntry) {
-  const active = carrierPool.current === entry.hostId && entry.remoteFocus === true
-  setGuestAudioActive(entry, active)
+  setGuestAudioActive(entry, carrierGuestAudioActive(entry))
 }
 /** Move keyboard focus into the guest that is now the active host: its shortcut handlers own the keys. */
 function focusCarrierGuest(entry: CarrierEntry) {
@@ -279,6 +300,32 @@ function onHostShortcutKey(event: KeyboardEvent) {
   event.preventDefault()
   event.stopImmediatePropagation()
 }
+/** The shell window lost focus (Alt-Tab, minimized): keep the shown guest's sounds alive without changing focus. */
+function onCarrierWindowBlur() {
+  carrierWindowBlurred = true
+  syncShownCarrierAudio()
+}
+/** Activation of the DSH window (titlebar click, Alt+Tab, restoring from minimized) puts DOM focus on the
+ * shell again. Hand it back to the active remote guest, unless the shell is showing its own dialog. */
+function onCarrierWindowFocus() {
+  carrierWindowBlurred = false
+  const entry = shownCarrier()
+  if (entry === null) return
+  let handBack = false
+  try {
+    const active = document.activeElement
+    handBack =
+      !active ||
+      active === document.body ||
+      active === document.documentElement ||
+      active === entry.view ||
+      active === entry.frame
+  } catch (_error) {
+    handBack = false
+  }
+  if (handBack) focusCarrierGuest(entry)
+  else syncShownCarrierAudio()
+}
 let carrierShortcutForwarderInstalled = false
 function installCarrierShortcutForwarder() {
   if (carrierShortcutForwarderInstalled) return
@@ -290,29 +337,12 @@ function installCarrierShortcutForwarder() {
   if (typeof document.addEventListener === 'function') {
     document.addEventListener('focusin', onHostFocusIn as EventListener, true)
     document.addEventListener('focusout', onHostFocusOut as EventListener, true)
+    document.addEventListener('visibilitychange', () => syncShownCarrierAudio(), true)
   }
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
   window.addEventListener('keydown', onHostShortcutKey as EventListener, true)
-  // Activation of the DSH window (titlebar click, Alt+Tab, restoring from minimized) puts DOM focus on the
-  // shell again. Hand it back to the active remote guest, unless the shell is showing its own dialog.
-  window.addEventListener('focus', () => {
-    const entry = shownCarrier()
-    if (entry === null) return
-    try {
-      const active = document.activeElement
-      if (
-        active &&
-        active !== document.body &&
-        active !== document.documentElement &&
-        active !== entry.view &&
-        active !== entry.frame
-      )
-        return
-    } catch (_error) {
-      return
-    }
-    focusCarrierGuest(entry)
-  })
+  window.addEventListener('blur', onCarrierWindowBlur)
+  window.addEventListener('focus', onCarrierWindowFocus)
 }
 /** A focused local dialog/overlay was removed: no control owns the keyboard, so the active guest gets it back.
  * The deferred check lets the next focus target land first, so opening a local dialog/input never loses focus. */
@@ -351,6 +381,8 @@ function onHostFocusIn(event: Event) {
     return
   }
   if (entry.remoteFocus !== false) blurCarrierGuest(entry)
+  // A programmatic local focus change while the whole window is in the background must not silence the guest.
+  if (carrierWindowInBackground()) syncShownCarrierAudio()
 }
 /** Give focus back to the local DSH page when the remote host stops being the active one. */
 function blurCarrierGuest(entry: CarrierEntry) {

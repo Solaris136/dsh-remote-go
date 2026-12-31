@@ -295,7 +295,8 @@ function apply(ctx: PluginCtx) {
         const title = typeof intent.title === 'string' ? intent.title : ''
         const body = typeof intent.body === 'string' ? intent.body : ''
         const tag = typeof intent.tag === 'string' ? intent.tag : ''
-        return api.sendNotification({ title, body, tag }).then(
+        const silent = intent.silent === true
+        return api.sendNotification({ title, body, tag, silent }).then(
           (delivered) => ({ ok: delivered, delivered, reason: delivered ? undefined : 'unsupported' }),
           () => ({ ok: false, delivered: false, reason: 'unavailable' }),
         )

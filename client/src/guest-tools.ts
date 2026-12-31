@@ -506,20 +506,23 @@ function mountCapabilityBridge(win: Window): string {
       title: string
       body: string
       tag: string
+      silent: boolean
       onclick: ((event: unknown) => void) | null = null
       onclose: ((event: unknown) => void) | null = null
       onerror: ((event: unknown) => void) | null = null
       onshow: ((event: unknown) => void) | null = null
       closed = false
       private listeners: Record<string, ((event: unknown) => void)[]> = {}
-      constructor(title: unknown, options?: { body?: unknown; tag?: unknown }) {
+      constructor(title: unknown, options?: { body?: unknown; tag?: unknown; silent?: unknown }) {
         var opts = options && typeof options === 'object' ? options : {}
+        var silent = opts.silent === true
         this.title = (title === undefined || title === null ? '' : String(title)).slice(0, 200)
         this.body = (opts.body === undefined || opts.body === null ? '' : String(opts.body)).slice(0, 500)
         this.tag = typeof opts.tag === 'string' ? opts.tag.slice(0, 64) : ''
+        this.silent = silent
         if (this.title !== '' || this.body !== '') {
           try {
-            emit({ action: 'notify', system: true, title: this.title, body: this.body, tag: this.tag })
+            emit({ action: 'notify', system: true, title: this.title, body: this.body, tag: this.tag, silent: silent })
           } catch (_error) {
             // swallow-ok: the local bridge may be gone; constructing the notification still succeeds
           }

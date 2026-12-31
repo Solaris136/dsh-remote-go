@@ -133,7 +133,7 @@
 > `content-length` / `content-encoding`。主机删除会清理快照；快照作用域包含主机地址/端口/用户名、launch profile 或
 > attach 目标，任一项变化后旧快照不再可见。
 >
-> **v2.16 变更（Windows 侧系统通知）**：新增 `POST /notifications`。`{ "probe": true }` 只探测本机 Host 是否能显示 Windows 系统 Toast，返回 `granted` 且不弹通知；普通请求接收 `{ title, body, tag }`，经清理与限长后由 Host 用系统 Toast 展示，并对 1.5 秒内相同文案（同 tag/title/body）去重。非 Windows Host 或投递失败时返回 `delivered: false` 与 `reason: "unsupported" | "failed"`，不会报错或阻塞远端页面。只增接口，其余字段与端点不变。
+> **v2.16 变更（Windows 侧系统通知）**：新增 `POST /notifications`。`{ "probe": true }` 只探测本机 Host 是否能显示 Windows 系统 Toast，返回 `granted` 且不弹通知；普通请求接收 `{ title, body, tag, silent? }`（`silent: true` 时 Toast 静音，`false` 或省略保持原提示音），经清理与限长后由 Host 用系统 Toast 展示，并对 1.5 秒内相同文案（同 tag/title/body/silent）去重。非 Windows Host 或投递失败时返回 `delivered: false` 与 `reason: "unsupported" | "failed"`，不会报错或阻塞远端页面。只增接口，其余字段与端点不变。
 >
 > **v2.17 变更（缺失会话标题回填）**：新增 `POST /hosts/:id/session-titles`。当远端 `session/list` 缺少投影、界面把部分会话显示为「未命名」时，Host 只读检查这些会话在远端 `session_projcache` 中的缓存标题并返回映射；不写远端文件、不暴露缓存正文。其余字段与端点不变。
 >
@@ -878,18 +878,20 @@ Windows 侧系统通知的能力探测与投递入口（v2.16），供客户端�
 
 ```json
 { "probe": true }
-{ "title": "任务完成", "body": "全部测试通过", "tag": "build" }
+{ "title": "任务完成", "body": "全部测试通过", "tag": "build", "silent": true }
 ```
 
 - **能力探测**：`{ "probe": true }` 返回 `{ "ok": true, "delivered": false, "granted": boolean }`，
   `granted` 只在 Windows Host 上为 `true`；探测不会真正弹出 Toast，即使 Host 不支持也可安全调用。
 - **投递**：普通请求返回 `{ "ok": true, "delivered": boolean, "reason"?: "unsupported" | "failed", "deduped": boolean }`。
   `title` 限 120 字符、`body` 限 500 字符、`tag` 限 64 字符并只保留 `[A-Za-z0-9_.:-]`，控制字符被压成空格；
+  `silent` 可选（布尔，默认 `false`）：仅显式 `true` 时在 Toast XML 中加入 `<audio silent="true"/>`，关闭系统默认提示音；
+  `false` 或省略时保持原有提示音行为；
   标题与正文都为空时返回 **400** `invalid-input`（字段 `notification`）。非 Windows Host 直接返回
   `{ "ok": true, "delivered": false, "reason": "unsupported" }`；PowerShell 投递失败/超时返回 `reason: "failed"`。
-- **去重**：只缓存最近一次**成功**投递的 `tag + title + body`；同键在 1.5 秒内再次到达时直接返回
+- **去重**：只缓存最近一次**成功**投递的 `tag + title + body + silent`；同键在 1.5 秒内再次到达时直接返回
   `{ "ok": true, "delivered": true, "deduped": true }`，不再次弹窗。失败的通知不参与去重，重试仍会尝试投递。
-- **Toast 行为**：由短生命周期 PowerShell 调用 Windows Runtime Toast，正文经环境变量传入并做 XML 转义，不拼进脚本；
+- **Toast 行为**：由短生命周期 PowerShell 调用 Windows Runtime Toast，正文与 `silent` 经环境变量传入并做 XML 转义，不拼进脚本；
   点击 Toast 走系统 `dsh://open` 协议调起/聚焦本地 DSH，不会定位到特定远端主机或会话。该路由与其余 JSON 路由一样
   经过 DSH 路由级鉴权与 Host/Origin 检查。
 

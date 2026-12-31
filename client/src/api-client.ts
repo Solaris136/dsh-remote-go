@@ -262,12 +262,13 @@ const api = {
     }
   },
   /** Ask the local Host to show one Windows system notification for a remote page; never logs its copy. */
-  async sendNotification(input: { title?: string; body?: string; tag?: string }): Promise<boolean> {
+  async sendNotification(input: { title?: string; body?: string; tag?: string; silent?: boolean }): Promise<boolean> {
     try {
       const payload = await post<{ delivered?: unknown }>('/notifications', {
         title: input.title,
         body: input.body,
         tag: input.tag,
+        silent: input.silent === true,
       })
       return payload.delivered === true
     } catch (_error) {

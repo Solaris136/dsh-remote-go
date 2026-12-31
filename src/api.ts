@@ -159,7 +159,7 @@ export function createApi(options: ApiOptions): Api {
         })
       }
       // Two delivery paths can race for the same completion; identical copy in the same second shows once.
-      const key = notification.tag + '\u0000' + notification.title + '\u0000' + notification.body
+      const key = [notification.tag, notification.title, notification.body, String(notification.silent)].join('\u0000')
       const at = clock()
       if (
         lastNotification !== null &&

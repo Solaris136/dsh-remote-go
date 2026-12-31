@@ -687,6 +687,7 @@ async function framedCarrier(options = {}) {
     document: doc,
     URL,
     fetch: options.fetch,
+    windowListeners: options.windowListeners,
     open:
       options.open === undefined
         ? (...args) => {
@@ -4439,7 +4440,12 @@ test('local focus suspends remote audio and guest focus reports return it; remot
       .filter((call) => call.url.endsWith('/notifications'))
       .map((call) => JSON.parse(String(call.init.body)))
     assert.equal(sent.length, before + 1)
-    assert.deepEqual(sent.at(-1), { title: 'Background finished', body: 'while local is focused', tag: 'bg-task' })
+    assert.deepEqual(sent.at(-1), {
+      title: 'Background finished',
+      body: 'while local is focused',
+      tag: 'bg-task',
+      silent: false,
+    })
     assert.equal(face.toolStore.take(), null, 'the toast is not duplicated as a shell notice')
     // Clicking/focusing the guest reports focus-side through the capability bridge and takes ownership back.
     frameWindow.__drgBridgeSink({ action: 'focus-side', active: true })
@@ -4448,6 +4454,165 @@ test('local focus suspends remote audio and guest focus reports return it; remot
     // Returning to local releases the audio gate again.
     local.carrier.hide()
     assert.equal(activeStates.at(-1), false)
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('window blur and visibility hidden let the shown desktop guest sound and refocus restores remoteFocus', async () => {
+  const listeners = {}
+  const { doc, local } = takeoverPage({ windowListeners: listeners })
+  const created = []
+  const originalCreate = doc.createElement
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag)
+    if (tag === 'webview') {
+      node.focusCalls = 0
+      node.blurCalls = 0
+      node.audioMuted = []
+      node.focus = () => {
+        node.focusCalls += 1
+      }
+      node.blur = () => {
+        node.blurCalls += 1
+      }
+      node.matches = () => false
+      node.setAudioMuted = (muted) => node.audioMuted.push(muted)
+      created.push(node)
+    }
+    return node
+  }
+  const blurWindow = () => {
+    for (const handler of listeners.blur || []) handler({})
+  }
+  const focusWindow = () => {
+    for (const handler of listeners.focus || []) handler({})
+  }
+  const setHidden = (hidden) => {
+    doc.hidden = hidden
+    if (typeof doc.listeners.visibilitychange === 'function') doc.listeners.visibilitychange({})
+  }
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const viewA = created[0]
+    const callsA = guestScripts(viewA, () => 'ok')
+    fire(viewA, 'did-stop-loading')
+    await settle(10)
+    // The last focus is a local control: the guest's audio gate is closed.
+    const localInput = fakeNode('input')
+    doc.activeElement = localInput
+    doc.listeners.focusin({ target: localInput })
+    assert.equal(viewA.audioMuted.at(-1), true)
+    const focusCallsBefore = viewA.focusCalls
+    // Alt-Tab / minimize: the shown guest may sound again, without taking focus or keys back.
+    blurWindow()
+    assert.equal(viewA.audioMuted.at(-1), false)
+    assert.ok(ranScript(callsA, '__drgSetActive(true)'))
+    assert.equal(viewA.focusCalls, focusCallsBefore, 'window blur never steals focus')
+    doc.listeners.focusin({ target: fakeNode('button') })
+    assert.equal(viewA.audioMuted.at(-1), false, 'a background focus change keeps guest audio allowed')
+    callsA.length = 0
+    // Back in front with the local input still focused: audio follows remoteFocus again (closed).
+    focusWindow()
+    assert.equal(viewA.audioMuted.at(-1), true)
+    assert.ok(ranScript(callsA, '__drgSetActive(false)'))
+    assert.equal(viewA.focusCalls, focusCallsBefore, 'the focused local control keeps its keys')
+    // The same rule applies to visibilitychange hidden / visible.
+    setHidden(true)
+    assert.equal(viewA.audioMuted.at(-1), false)
+    setHidden(false)
+    assert.equal(viewA.audioMuted.at(-1), true)
+    // Last focus inside the guest: blur and hidden keep it active; returning keeps it active.
+    doc.activeElement = viewA
+    doc.listeners.focusin({ target: viewA })
+    assert.equal(viewA.audioMuted.at(-1), false)
+    setHidden(true)
+    assert.equal(viewA.audioMuted.at(-1), false)
+    setHidden(false)
+    assert.equal(viewA.audioMuted.at(-1), false)
+    blurWindow()
+    assert.equal(viewA.audioMuted.at(-1), false)
+    doc.activeElement = viewA
+    focusWindow()
+    assert.equal(viewA.audioMuted.at(-1), false)
+    // Hidden guests (switched away, then the whole overlay hidden) stay muted through blur and hidden.
+    await local.carrier.open({ hostId: 'h_b', url: 'http://127.0.0.1:43210/?token=b' })
+    const viewB = created[1]
+    assert.equal(viewA.audioMuted.at(-1), true, 'switching mutes the previous guest')
+    local.carrier.hide()
+    assert.equal(viewB.audioMuted.at(-1), true, 'hiding mutes the last guest')
+    const mutedA = viewA.audioMuted.length
+    const mutedB = viewB.audioMuted.length
+    blurWindow()
+    setHidden(true)
+    assert.equal(viewA.audioMuted.length, mutedA, 'blur never wakes a hidden guest')
+    assert.equal(viewB.audioMuted.length, mutedB, 'blur never wakes a hidden guest')
+    assert.equal(viewA.audioMuted.at(-1), true)
+    assert.equal(viewB.audioMuted.at(-1), true)
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('window blur and visibility hidden let the shown framed guest sound; refocus follows remoteFocus again', async () => {
+  const listeners = {}
+  const { local, doc, frame, frameWindow } = await framedCarrier({ windowListeners: listeners })
+  try {
+    const states = []
+    const nativeSetActive = frameWindow.__drgSetActive
+    frameWindow.__drgSetActive = (active) => {
+      states.push(active)
+      return nativeSetActive(active)
+    }
+    const blurWindow = () => {
+      for (const handler of listeners.blur || []) handler({})
+    }
+    const focusWindow = () => {
+      for (const handler of listeners.focus || []) handler({})
+    }
+    const setHidden = (hidden) => {
+      doc.hidden = hidden
+      if (typeof doc.listeners.visibilitychange === 'function') doc.listeners.visibilitychange({})
+    }
+    const localInput = fakeNode('input')
+    doc.activeElement = localInput
+    doc.listeners.focusin({ target: localInput })
+    assert.deepEqual(states, [false])
+    blurWindow()
+    assert.equal(states.at(-1), true, 'the shown framed guest sounds while the window is blurred')
+    focusWindow()
+    assert.equal(states.at(-1), false, 'refocus restores the local-focus mute')
+    setHidden(true)
+    assert.equal(states.at(-1), true, 'hidden/minimized allows the guest audio')
+    setHidden(false)
+    assert.equal(states.at(-1), false, 'visible restores the local-focus mute')
+    // A guest document reloaded while the window is hidden gets the same window-level active state.
+    setHidden(true)
+    const reloadStates = []
+    let reloadGate = null
+    delete frameWindow.__drgFocusGate
+    delete frameWindow.__drgSetActive
+    Object.defineProperty(frameWindow, '__drgSetActive', {
+      configurable: true,
+      get: () => reloadGate,
+      set: (fn) => {
+        reloadGate = (active) => {
+          reloadStates.push(active)
+          return fn(active)
+        }
+      },
+    })
+    fire(frame, 'load', {})
+    assert.deepEqual(reloadStates, [true], 'a reloaded gate stays active while the window is hidden')
+    setHidden(false)
+    assert.deepEqual(reloadStates, [true, false], 'visible restores the remoteFocus gate state')
+    // Returning to local hides the carrier: later blur/visibility never re-activates it.
+    local.carrier.hide()
+    const reloadBefore = reloadStates.length
+    blurWindow()
+    setHidden(true)
+    assert.equal(reloadStates.length, reloadBefore)
+    assert.equal(reloadStates.at(-1), false)
   } finally {
     await local.carrier.close()
   }
@@ -4792,7 +4957,20 @@ test('the capability bridge replaces Web Notification, routes permission and del
     title: 'Build finished',
     body: 'All tests passed',
     tag: 'build',
+    silent: false,
   })
+  const quiet = new guestWindow.Notification('Quiet build', { body: 'No chime', tag: 'quiet', silent: true })
+  assert.equal(quiet.silent, true)
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), {
+    action: 'notify',
+    system: true,
+    title: 'Quiet build',
+    body: 'No chime',
+    tag: 'quiet',
+    silent: true,
+  })
+  new guestWindow.Notification('Loud build', { body: 'Chime', tag: 'loud', silent: 'yes' })
+  assert.equal(guestWindow.__drgBridgeQueue.at(-1).silent, false, 'only boolean true silences a toast')
   const queued = guestWindow.__drgBridgeQueue.length
   new guestWindow.Notification('', { body: '' })
   assert.equal(guestWindow.__drgBridgeQueue.length, queued, 'an empty notification is not sent to the OS')
@@ -4812,7 +4990,14 @@ test('the capability bridge replaces Web Notification, routes permission and del
     title: 'SW title',
     body: 'SW body',
     tag: 'sw',
+    silent: false,
   })
+  await FakeServiceWorkerRegistration.prototype.showNotification('SW quiet', {
+    body: 'quiet',
+    tag: 'swq',
+    silent: true,
+  })
+  assert.equal(guestWindow.__drgBridgeQueue.at(-1).silent, true, 'service-worker options pass silent through')
 })
 
 test('the browser carrier routes Notification permission and delivery through the Host API', async () => {
@@ -4833,8 +5018,24 @@ test('the browser carrier routes Notification permission and delivery through th
   new frameWindow.Notification('Task finished', { body: 'Ready to review', tag: 'task-done' })
   await settle(30)
   const sent = notificationCalls().map((call) => JSON.parse(call.init.body))
-  assert.deepEqual(sent.at(-1), { title: 'Task finished', body: 'Ready to review', tag: 'task-done' })
+  assert.deepEqual(sent.at(-1), {
+    title: 'Task finished',
+    body: 'Ready to review',
+    tag: 'task-done',
+    silent: false,
+  })
   assert.equal(face.toolStore.take(), null, 'a successful system notification is not duplicated as an in-page notice')
+  new frameWindow.Notification('Quiet task', { body: 'Ready to review', tag: 'task-done', silent: true })
+  await settle(30)
+  const sentQuiet = calls
+    .filter((call) => call.url.endsWith('/notifications'))
+    .map((call) => JSON.parse(call.init.body))
+  assert.deepEqual(sentQuiet.at(-1), {
+    title: 'Quiet task',
+    body: 'Ready to review',
+    tag: 'task-done',
+    silent: true,
+  })
 })
 
 test('a Host without Windows notification support denies permission and never shows a toast', async () => {
@@ -5571,6 +5772,7 @@ test('the capability bridge replaces Web Notification, routes permission and del
     title: 'Build finished',
     body: 'All tests passed',
     tag: 'build',
+    silent: false,
   })
   const queued = guestWindow.__drgBridgeQueue.length
   new guestWindow.Notification('', { body: '' })
@@ -5591,6 +5793,7 @@ test('the capability bridge replaces Web Notification, routes permission and del
     title: 'SW title',
     body: 'SW body',
     tag: 'sw',
+    silent: false,
   })
 })
 
@@ -5612,7 +5815,12 @@ test('the browser carrier routes Notification permission and delivery through th
   new frameWindow.Notification('Task finished', { body: 'Ready to review', tag: 'task-done' })
   await settle(30)
   const sent = calls.filter((call) => call.url.endsWith('/notifications')).map((call) => JSON.parse(call.init.body))
-  assert.deepEqual(sent.at(-1), { title: 'Task finished', body: 'Ready to review', tag: 'task-done' })
+  assert.deepEqual(sent.at(-1), {
+    title: 'Task finished',
+    body: 'Ready to review',
+    tag: 'task-done',
+    silent: false,
+  })
   assert.equal(face.toolStore.take(), null, 'a successful system notification is not duplicated as an in-page notice')
 })
 

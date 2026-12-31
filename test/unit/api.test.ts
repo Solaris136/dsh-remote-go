@@ -912,7 +912,7 @@ test('the notification route probes, validates and delivers Windows toasts exact
     })
     assert.equal(first.status, 200)
     assert.deepEqual(first.json, { ok: true, delivered: true, deduped: false })
-    assert.deepEqual(sent, [{ title: 'Build finished', body: 'All tests passed', tag: 'build' }])
+    assert.deepEqual(sent, [{ title: 'Build finished', body: 'All tests passed', tag: 'build', silent: false }])
     clock = 2400
     const duplicate = await post(api.base, '/notifications', {
       title: 'Build finished',
@@ -943,6 +943,15 @@ test('the notification route probes, validates and delivers Windows toasts exact
     assert.equal(retried.json.delivered, true)
     assert.equal(retried.json.deduped, false, 'a failed delivery is never treated as a duplicate')
     assert.equal(sent.length, 4)
+    clock = 10000
+    const quiet = await post(api.base, '/notifications', {
+      title: 'Build finished',
+      body: 'All tests passed',
+      tag: 'build',
+      silent: true,
+    })
+    assert.equal(quiet.json.delivered, true)
+    assert.equal(sent.at(-1).silent, true, 'an explicit silent request survives the route')
   } finally {
     await api.close()
     await service.shutdown()

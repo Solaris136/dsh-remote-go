@@ -6,6 +6,7 @@ export interface SystemNotification {
   title: string
   body: string
   tag: string
+  silent: boolean
 }
 export interface NotificationDelivery {
   delivered: boolean
@@ -38,7 +39,7 @@ export function normalizeNotification(input: unknown): SystemNotification | null
   const tag = cleanField(row.tag, MAX_TAG)
     .replace(/[^A-Za-z0-9_.:-]/g, '')
     .slice(0, MAX_TAG)
-  return { title: title || 'DeepSeek Harness', body, tag }
+  return { title: title || 'DeepSeek Harness', body, tag, silent: row.silent === true }
 }
 export function notificationsSupported(platform: NodeJS.Platform = process.platform): boolean {
   return platform === 'win32'
@@ -50,10 +51,12 @@ export const TOAST_SCRIPT = [
   '[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]',
   '$title = [System.Security.SecurityElement]::Escape([Environment]::GetEnvironmentVariable("DRG_TOAST_TITLE"))',
   '$body = [System.Security.SecurityElement]::Escape([Environment]::GetEnvironmentVariable("DRG_TOAST_BODY"))',
+  "$audio = ''",
+  'if ([Environment]::GetEnvironmentVariable("DRG_TOAST_SILENT") -eq "true") { $audio = \'<audio silent="true"/>\' }',
   'if ([string]::IsNullOrEmpty($body)) {',
-  '  $xmlText = "<toast launch=\"dsh://open\" activationType=\"protocol\"><visual><binding template=\"ToastText01\"><text id=\"1\">$title</text></binding></visual></toast>"',
+  '  $xmlText = "<toast launch=`"dsh://open`" activationType=`"protocol`"><visual><binding template=`"ToastText01`"><text id=`"1`">$title</text></binding></visual>$audio</toast>"',
   '} else {',
-  '  $xmlText = "<toast launch=\"dsh://open\" activationType=\"protocol\"><visual><binding template=\"ToastText02\"><text id=\"1\">$title</text><text id=\"2\">$body</text></binding></visual></toast>"',
+  '  $xmlText = "<toast launch=`"dsh://open`" activationType=`"protocol`"><visual><binding template=`"ToastText02`"><text id=`"1`">$title</text><text id=`"2`">$body</text></binding></visual>$audio</toast>"',
   '}',
   '$doc = New-Object Windows.Data.Xml.Dom.XmlDocument',
   '$doc.LoadXml($xmlText)',
@@ -88,7 +91,12 @@ export function deliverSystemNotification(
         powershellPath(),
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', '-'],
         {
-          env: { ...process.env, DRG_TOAST_TITLE: input.title, DRG_TOAST_BODY: input.body },
+          env: {
+            ...process.env,
+            DRG_TOAST_TITLE: input.title,
+            DRG_TOAST_BODY: input.body,
+            DRG_TOAST_SILENT: input.silent === true ? 'true' : 'false',
+          },
           windowsHide: true,
           stdio: ['pipe', 'ignore', 'ignore'],
         },
@@ -117,7 +125,8 @@ export function deliverSystemNotification(
       finish(code === 0 ? { delivered: true } : { delivered: false, reason: 'failed' })
     })
     try {
-      child.stdin?.end(TOAST_SCRIPT)
+      // `powershell -Command -` runs a multi-line `if { … }` block only after a blank line ends it: send two newlines.
+      child.stdin?.end(TOAST_SCRIPT + '\n\n')
     } catch {
       // swallow-ok: a closed toast host cannot accept the script, reported as undelivered
       clearTimeout(timer)

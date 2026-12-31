@@ -58,6 +58,7 @@ function sanitizeGuestIntent(intent: GuestIntentLike, hostId: string): SafeGuest
         title: clip(intent.title, 120),
         body: clip(intent.body, 500),
         tag: typeof intent.tag === 'string' ? intent.tag.replace(/[^A-Za-z0-9_.:-]/g, '').slice(0, 64) : '',
+        silent: intent.silent === true,
       }
     }
     return { action }

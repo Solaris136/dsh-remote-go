@@ -453,6 +453,7 @@ interface GuestIntentLike {
   body?: unknown
   system?: unknown
   granted?: unknown
+  silent?: unknown
   viewportWidth?: unknown
   headerLeft?: unknown
   dragGaps?: unknown
@@ -476,6 +477,7 @@ interface SafeGuestIntent {
   body?: string
   system?: boolean
   granted?: boolean
+  silent?: boolean
   active?: boolean
 }
 /** One safe interval along the caption band for a native window-drag strip. */

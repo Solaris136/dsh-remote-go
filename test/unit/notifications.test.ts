@@ -59,7 +59,68 @@ test('normalizeNotification bounds user-visible copy, strips controls and reject
     title: 'DeepSeek Harness',
     body: 'Only body',
     tag: '',
+    silent: false,
   })
+})
+
+test('normalizeNotification keeps only an explicit silent:true and defaults to false', () => {
+  assert.equal(normalizeNotification({ title: 'Quiet', silent: true }).silent, true)
+  assert.equal(normalizeNotification({ title: 'Loud', silent: false }).silent, false)
+  assert.equal(normalizeNotification({ title: 'Loud' }).silent, false)
+  assert.equal(normalizeNotification({ title: 'Loud', silent: 'true' }).silent, false)
+  assert.equal(normalizeNotification({ body: 'Only body' }).silent, false)
+})
+
+/** The PowerShell double-quoted XML templates, with backtick-escaped quotes decoded. */
+function toastTemplates() {
+  return TOAST_SCRIPT.split('\n')
+    .filter((line) => line.includes('$xmlText = "'))
+    .map((line) => {
+      const open = line.indexOf('"')
+      const close = line.lastIndexOf('"')
+      assert.ok(open >= 0 && close > open, 'template is a double-quoted PowerShell string')
+      const inner = line.slice(open + 1, close)
+      assert.ok(!inner.replace(/`"/g, '').includes('"'), 'a bare quote would break the PowerShell string')
+      return inner.replace(/`"/g, '"')
+    })
+}
+/** Every tag opens or closes in order: enough to pin the toast XML skeleton without an XML dependency. */
+function assertWellFormedXml(xml) {
+  const stack = []
+  for (const match of xml.matchAll(/<(\/?)([A-Za-z][\w.-]*)([^<>]*?)(\/?)>/g)) {
+    const [, closing, name, , selfClosing] = match
+    if (closing === '/') assert.equal(stack.pop(), name, 'a closing tag matches the open tag')
+    else if (selfClosing !== '/') stack.push(name)
+  }
+  assert.deepEqual(stack, [], 'every element is closed')
+  assert.ok(!/&(?!amp;|lt;|gt;|quot;|apos;)/.test(xml), 'the sample copy stays XML-escaped')
+}
+
+test('TOAST_SCRIPT adds <audio silent="true"/> inside both toast templates only when asked', () => {
+  assert.match(TOAST_SCRIPT, /DRG_TOAST_SILENT/)
+  assert.match(TOAST_SCRIPT, /<audio silent="true"\/>/)
+  assert.match(
+    TOAST_SCRIPT,
+    /GetEnvironmentVariable\("DRG_TOAST_SILENT"\) -eq "true"\) \{ \$audio = '<audio silent="true"\/>' \}/,
+  )
+  const templates = toastTemplates()
+  assert.equal(templates.length, 2, 'empty and non-empty body templates')
+  for (const template of templates) {
+    assert.match(template, /^<toast [^>]*><visual>.*<\/visual>\$audio<\/toast>$/)
+    // silent=false leaves $audio empty: the XML stays exactly the old template.
+    const loud = template.replace('$title', 'A &amp; B').replace('$body', 'Body &lt;x&gt;').replace('$audio', '')
+    assertWellFormedXml(loud)
+    assert.ok(!loud.includes('<audio'))
+    // silent=true inserts the silent audio element inside <toast>, after the visual content.
+    const quiet = template
+      .replace('$title', 'A &amp; B')
+      .replace('$body', 'Body &lt;x&gt;')
+      .replace('$audio', '<audio silent="true"/>')
+    assertWellFormedXml(quiet)
+    assert.match(quiet, /<\/visual><audio silent="true"\/><\/toast>$/)
+  }
+  const escapes = TOAST_SCRIPT.split('\n').filter((line) => line.includes('SecurityElement]::Escape'))
+  assert.equal(escapes.length, 2, 'title and body are XML-escaped before entering the template')
 })
 
 test('notificationsSupported is true only on Windows', () => {
@@ -93,10 +154,22 @@ test('deliverSystemNotification hands the copy to PowerShell through env and res
   assert.deepEqual(call.options.stdio, ['pipe', 'ignore', 'ignore'])
   assert.equal(call.options.env.DRG_TOAST_TITLE, 'Build finished')
   assert.equal(call.options.env.DRG_TOAST_BODY, 'All tests passed')
-  assert.equal(fake.child.stdin.text, TOAST_SCRIPT)
+  assert.equal(call.options.env.DRG_TOAST_SILENT, 'false')
+  assert.equal(fake.child.stdin.text, TOAST_SCRIPT + '\n\n')
+  assert.match(fake.child.stdin.text, /\n\n$/, 'PowerShell needs the trailing blank line to run the multi-line block')
   assert.match(TOAST_SCRIPT, /CreateToastNotifier\(\$appId\)/)
   assert.match(TOAST_SCRIPT, /DRG_TOAST_TITLE/)
   assert.match(TOAST_SCRIPT, /dsh:\/\/open/)
+})
+
+test('deliverSystemNotification forwards an explicit silent request to the toast script', async () => {
+  const fake = fakeSpawn({ closeCode: 0 })
+  const result = await deliverSystemNotification(
+    { title: 'Quiet', body: 'No chime', tag: 'quiet', silent: true },
+    { platform: 'win32', spawnImpl: fake.spawnImpl, timeoutMs: 2000 },
+  )
+  assert.deepEqual(result, { delivered: true })
+  assert.equal(fake.calls[0].options.env.DRG_TOAST_SILENT, 'true')
 })
 
 test('deliverSystemNotification reports non-zero exits and spawn errors as failed', async () => {
