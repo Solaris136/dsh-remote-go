@@ -179,123 +179,186 @@ function mountSidebarMirror(win: Window): unknown {
         return null
       }
     }
-    var readBandHeight = function () {
+    var readZoom = function () {
+      // swallow-ok: an unreadable zoom keeps the unzoomed layout
       try {
-        if (typeof win.getComputedStyle === 'function') {
-          var raw = win.getComputedStyle(doc.documentElement).getPropertyValue('--dsh-windows-titlebar-height')
-          var parsed = parseFloat(String(raw))
-          if (isFinite(parsed) && parsed > 0 && parsed <= 200) return parsed
-        }
-      } catch (_error) {
-        // swallow-ok: fall through to DSH's 40px caption
+        var zoomed =
+          typeof win.getComputedStyle === 'function'
+            ? parseFloat(win.getComputedStyle(doc.body || doc.documentElement).zoom)
+            : 1
+        if (isFinite(zoomed) && zoomed > 0) return zoomed
+      } catch (_error) {}
+      return 1
+    }
+    /** Native headerBand geometry in window CSS pixels: WCO titlebar rect, else DSH clearance + native 140px controls. */
+    var readBandGeometry = function () {
+      // swallow-ok: fall back to DSH's own clearance variable below
+      try {
+        var navigatorLike = win.navigator as
+          | (Navigator & {
+              windowControlsOverlay?: {
+                visible?: boolean
+                getTitlebarAreaRect?: () => { width: number; height: number; right: number }
+              }
+            })
+          | undefined
+        var overlay = navigatorLike && navigatorLike.windowControlsOverlay
+        var area =
+          overlay && overlay.visible === true && typeof overlay.getTitlebarAreaRect === 'function'
+            ? overlay.getTitlebarAreaRect()
+            : null
+        if (area && area.width > 0 && area.height > 0 && isFinite(area.right))
+          return { height: Math.round(area.height), controls: Math.max(0, Math.round(win.innerWidth - area.right)) }
+      } catch (_error) {}
+      var computed = typeof win.getComputedStyle === 'function' ? win.getComputedStyle(doc.documentElement) : null
+      var read = function (name: string) {
+        var n =
+          computed && typeof computed.getPropertyValue === 'function'
+            ? parseFloat(String(computed.getPropertyValue(name)))
+            : NaN
+        return isFinite(n) && n > 0 && n <= 200 ? n : null
       }
-      return 40
+      return {
+        height: Math.round(read('--dsh-frame-top-clearance') || read('--dsh-windows-titlebar-height') || 40),
+        controls: 140,
+      }
     }
     /** Rectangles of the top band where no guest control sits: the host puts native window-drag strips there. */
     var readDragGaps = function () {
+      // swallow-ok: unreadable geometry keeps the previous strips
       try {
         if (typeof doc.elementFromPoint !== 'function' || typeof win.innerWidth !== 'number' || win.innerWidth <= 0)
           return null
+        var band = readBandGeometry()
+        var bandHeight = band.height
+        var zoom = readZoom()
         var leftEdge = 84
-        var rightEdge = Math.max(leftEdge, Math.floor(win.innerWidth) - 140)
-        var y = Math.max(2, Math.min(readBandHeight() - 2, Math.floor(readBandHeight() / 2)))
+        // Stop 8px left of the window controls, like the native actions inset (controls + 8).
+        var rightEdge = Math.max(leftEdge, Math.floor(win.innerWidth - (band.controls + 8)))
+        // elementFromPoint takes viewport pixels (same as getBoundingClientRect): probe the measured band midpoint.
+        var y = Math.max(2, Math.min(bandHeight - 2, Math.floor(bandHeight / 2)))
         var gaps = []
         var start = null
         var step = 4
         var selector =
           'button,a,input,textarea,select,summary,label,[role="button"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="switch"],[contenteditable="true"],[tabindex]'
-        // Reserve the whole topbar control region even while it is hidden (opacity 0 / pointer-events none):
-        // the host updates its drag strips on a slower poll, so a strip left over the tabs would swallow the
-        // click that first reveals them.
+        // Reserve the whole topbar control region even while hidden: a stale strip would swallow the revealing click.
         var reserved: { left: number; right: number }[] = []
-        var controls = doc.querySelectorAll('[data-dsh-view-tabs],[class*="_headerUtilities"]')
+        var controls = doc.querySelectorAll(
+          '[data-dsh-view-tabs],[class*="_headerUtilities"],.dsh-claude-rightbar-close',
+        )
         for (var c = 0; c < controls.length; c += 1) {
           var control = controls[c]
-          if (control === null || control === undefined || typeof control.getBoundingClientRect !== 'function') continue
+          if (!control || typeof control.getBoundingClientRect !== 'function') continue
           var box = control.getBoundingClientRect()
-          if (!box || !isFinite(box.left) || !isFinite(box.right)) continue
-          if (box.width <= 0 || box.height <= 0) continue
-          if (box.bottom <= 0 || box.top >= readBandHeight()) continue
-          reserved.push({ left: box.left, right: box.right })
+          if (!box || !isFinite(box.left) || !isFinite(box.right) || box.width <= 0 || box.height <= 0) continue
+          if (box.bottom > 0 && box.top < bandHeight) reserved.push({ left: box.left, right: box.right })
         }
-        var inReserved = function (point: number) {
-          for (var r = 0; r < reserved.length; r += 1) {
-            if (point >= reserved[r].left && point <= reserved[r].right) return true
-          }
-          return false
+        // Reserve the sidebar toggle slot (28px + 2px margin, zoomed) even while utilities is hidden/empty.
+        var slotRight = win.innerWidth - (band.controls + 8)
+        var slotLeft = slotRight - 30 * zoom
+        var utilities = doc.querySelector('[class*="_headerUtilities"]')
+        var slotCovered = false
+        if (utilities && typeof utilities.getBoundingClientRect === 'function') {
+          var ub = utilities.getBoundingClientRect()
+          if (ub && ub.width > 1 && ub.height > 1 && ub.left <= slotLeft && ub.right >= slotRight) slotCovered = true
+        }
+        for (var r0 = 0; r0 < reserved.length; r0 += 1)
+          if (reserved[r0].left <= slotLeft && reserved[r0].right >= slotRight) slotCovered = true
+        if (!slotCovered && utilities) reserved.push({ left: slotLeft, right: slotRight })
+        var blockedAt = function (probe: number) {
+          for (var r = 0; r < reserved.length; r += 1)
+            if (probe >= reserved[r].left && probe <= reserved[r].right) return true
+          var el = doc.elementFromPoint(probe, y)
+          return el !== null && el !== undefined && typeof el.closest === 'function' && el.closest(selector) !== null
         }
         for (var x = leftEdge; x < rightEdge; x += step) {
           var probe = Math.min(rightEdge - 1, x + step / 2)
-          var el = doc.elementFromPoint(probe, y)
-          var blocked =
-            inReserved(probe) ||
-            (el !== null && el !== undefined && typeof el.closest === 'function' && el.closest(selector) !== null)
-          if (!blocked) {
-            if (start === null) start = x
-          } else if (start !== null) {
+          var blocked = blockedAt(probe)
+          if (blocked && start !== null) {
             if (x - start >= 24) gaps.push({ left: start, right: x })
             start = null
-          }
+          } else if (!blocked && start === null) start = x
         }
-        if (start !== null && rightEdge - start >= 24) gaps.push({ left: start, right: rightEdge })
+        // Validate the tail against the very last probe before extending a strip to rightEdge.
+        if (start !== null && !blockedAt(rightEdge - 1) && rightEdge - start >= 24)
+          gaps.push({ left: start, right: rightEdge })
         return gaps
       } catch (_error) {
         return null
       }
     }
-    /** Keep the fixed view tabs just left of the fixed header utilities (native caption-band geometry). */
+    /** Publish caption-band geometry and fixed tabs/utilities insets (native headerBand layout, divided by zoom). */
     var syncTopbarLayout = function () {
+      // swallow-ok: CSS fallbacks keep tabs clear of the host window controls
       try {
         if (!doc.documentElement || typeof win.innerWidth !== 'number' || win.innerWidth <= 0) return
-        var right = 156
-        // claude-style can zoom the guest body: bounding rects are in zoomed pixels, while a CSS `right` inset is
-        // laid out before zoom. Convert back so the 8px gap stays 8px with or without page zoom.
-        var zoom = 1
-        if (typeof win.getComputedStyle === 'function') {
-          var zoomed = parseFloat(win.getComputedStyle(doc.body || doc.documentElement).zoom)
-          if (isFinite(zoomed) && zoomed > 0) zoom = zoomed
-        }
+        var root = doc.documentElement
+        var zoom = readZoom()
+        var band = readBandGeometry()
+        var round = (value: number) => Math.round(value * 100) / 100
+        // Measured visual WCO geometry / zoom -> layout pixels for `height`/`right` inside the zoomed shell body.
+        var controlsRight = round((band.controls + 8) / zoom)
+        root.style.setProperty('--drg-header-band-height', round(band.height / zoom) + 'px')
+        root.style.setProperty('--drg-header-band-right', controlsRight + 'px')
+        var header = doc.querySelector('header[data-window-drag]')
+        var nativeBand =
+          header && typeof header.getAttribute === 'function' ? header.getAttribute('data-dsh-header-band') : null
+        var managedBand = nativeBand !== null && nativeBand !== ''
         var utilities = doc.querySelector('[class*="_headerUtilities"]')
-        if (utilities && typeof utilities.getBoundingClientRect === 'function') {
-          var box = utilities.getBoundingClientRect()
-          if (box && box.width > 1 && box.height > 1 && isFinite(box.left)) {
-            // Opening the right sidebar adds its collapse button to the utilities. The native caption band keeps
-            // the tabs fixed and lets the utilities keep their left edge: reserve that button's span even while it
-            // is not rendered, so toggling the sidebar no longer slides the tabs left.
-            var reserveLeft = box.left
-            var collapseVisible = false
-            if (typeof utilities.querySelectorAll === 'function') {
-              var utilityButtons = utilities.querySelectorAll('button')
-              for (var b = 0; b < utilityButtons.length; b += 1) {
-                var label =
-                  (utilityButtons[b].getAttribute('title') || '') +
-                  ' ' +
-                  (utilityButtons[b].getAttribute('aria-label') || '')
-                if (label.indexOf('\u6536\u8d77\u53f3\u4fa7') === -1) continue
-                var br = utilityButtons[b].getBoundingClientRect()
-                if (br && br.width > 1 && br.height > 1) {
-                  collapseVisible = true
-                  break
-                }
-              }
-              if (!collapseVisible) {
-                var gap = 6
-                if (typeof win.getComputedStyle === 'function') {
-                  var utilityStyle = win.getComputedStyle(utilities)
-                  var parsedGap = parseFloat(utilityStyle.gap || utilityStyle.columnGap)
-                  if (isFinite(parsedGap) && parsedGap > 0) gap = parsedGap
-                }
-                reserveLeft = box.left - (28 + gap) * zoom
-              }
+        var gap = 6
+        if (utilities && typeof win.getComputedStyle === 'function') {
+          var utilityStyle = win.getComputedStyle(utilities)
+          var parsedGap = utilityStyle ? parseFloat(utilityStyle.gap || utilityStyle.columnGap) : NaN
+          if (isFinite(parsedGap) && parsedGap > 0) gap = parsedGap
+        }
+        // The right-sidebar toggle is a 28px button with a 2px inline-start margin in the actions band.
+        var toggleReserve = (28 + 2 + gap) * zoom
+        var closeButton = doc.querySelector('.dsh-claude-rightbar-close')
+        if (!closeButton && utilities && typeof utilities.querySelectorAll === 'function') {
+          var utilityButtons = utilities.querySelectorAll('button')
+          for (var b = 0; b < utilityButtons.length; b += 1) {
+            var btn = utilityButtons[b]
+            var label = ((btn.getAttribute('title') || '') + ' ' + (btn.getAttribute('aria-label') || '')).toLowerCase()
+            if (label.indexOf('\u6536\u8d77\u53f3\u4fa7') !== -1 || label.indexOf('collapse right') !== -1) {
+              closeButton = btn
+              break
             }
-            var computed = Math.round((win.innerWidth - reserveLeft + 8) / zoom)
-            if (computed > right) right = computed
           }
         }
-        doc.documentElement.style.setProperty('--drg-view-tabs-right', right + 'px')
-      } catch (_error) {
-        // swallow-ok: the CSS default keeps the tabs clear of the host window controls
-      }
+        var collapseVisible = false
+        if (closeButton && typeof closeButton.getBoundingClientRect === 'function') {
+          var closeBox = closeButton.getBoundingClientRect()
+          collapseVisible = !!closeBox && closeBox.width > 1 && closeBox.height > 1
+        }
+        var utilitiesLeft = null
+        if (utilities && typeof utilities.getBoundingClientRect === 'function') {
+          var ubox = utilities.getBoundingClientRect()
+          if (ubox && ubox.width > 1 && ubox.height > 1 && isFinite(ubox.left)) utilitiesLeft = ubox.left
+        }
+        // Visible utilities: anchor 8px left of them and reserve the closed toggle span so toggling keeps tabs still.
+        // Hidden/empty utilities: reserve that span next to the controls. No utilities: native baseline controls + 8.
+        var tabsRight
+        if (utilitiesLeft !== null)
+          tabsRight = win.innerWidth - utilitiesLeft + (collapseVisible ? 0 : toggleReserve) + 8
+        else if (utilities) tabsRight = band.controls + 8 + (collapseVisible ? 0 : toggleReserve) + 8
+        else tabsRight = band.controls + 8
+        root.style.setProperty('--drg-view-tabs-right', round(tabsRight / zoom) + 'px')
+        var tabs = doc.querySelector('[data-dsh-view-tabs]')
+        var tabsWidth = 0
+        if (tabs && typeof tabs.getBoundingClientRect === 'function') {
+          var tabsBox = tabs.getBoundingClientRect()
+          if (tabsBox && tabsBox.width > 0 && isFinite(tabsBox.width)) tabsWidth = tabsBox.width
+        }
+        // Native solver drops `tabs` from data-dsh-header-band when they do not fit; without a native solver,
+        // drop them here instead of overlapping the title or crossing into the caption controls.
+        var fits = !(managedBand && (' ' + nativeBand + ' ').indexOf(' tabs ') === -1)
+        if (!managedBand && tabsWidth > 0 && tabsWidth > win.innerWidth - tabsRight - 84) fits = false
+        var padRight = fits && tabsWidth > 0 ? tabsRight + tabsWidth + 8 : controlsRight * zoom
+        root.style.setProperty('--drg-header-pad-right', round(padRight / zoom) + 'px')
+        if (fits && typeof root.removeAttribute === 'function') root.removeAttribute('data-drg-tabs-hidden')
+        else if (!fits && typeof root.setAttribute === 'function') root.setAttribute('data-drg-tabs-hidden', '')
+      } catch (_error) {}
     }
     var current = function (): GuestSidebarReport {
       syncTopbarLayout()
@@ -339,12 +402,17 @@ function mountSidebarMirror(win: Window): unknown {
       reportTimer = win.setTimeout(function () {
         reportTimer = null
         report()
-      }, 120)
+      }, 40)
     }
     if (typeof win.MutationObserver === 'function') {
       new win.MutationObserver(scheduleReport).observe(doc.documentElement, {
         attributes: true,
-        attributeFilter: ['data-sidebar-collapsed'],
+        attributeFilter: [
+          'data-sidebar-collapsed',
+          'data-dsh-header-rightbar-open',
+          'data-dsh-header-band',
+          'data-fullscreen',
+        ],
         subtree: true,
       })
     }
@@ -365,12 +433,14 @@ function mountSidebarMirror(win: Window): unknown {
               'class',
               'style',
               'data-dsh-header-visibility',
+              'data-dsh-header-band',
+              'data-dsh-header-rightbar-open',
               'data-dsh-view-tabs-taken',
               'data-dsh-claude-holds',
             ],
           })
         } catch (_error) {
-          // swallow-ok: the 800 ms header poll and resize path still refresh the strip geometry
+          // swallow-ok: the 400 ms header poll and resize path still refresh the strip geometry
         }
       }
       if (headerResize !== null) {
@@ -403,7 +473,7 @@ function mountSidebarMirror(win: Window): unknown {
       win.setInterval(function () {
         watchHeader()
         syncTopbarLayout()
-      }, 800)
+      }, 400)
     if (typeof win.setTimeout === 'function') win.setTimeout(report, 300)
     report()
     return current()
@@ -416,73 +486,23 @@ const SIDEBAR_MIRROR_SCRIPT = '(' + mountSidebarMirror.toString() + ')(window)'
 // The sidebar stays below the band, like the native DSH Windows window; only the conversation header is
 // compacted into one row and moved up over the frame's titlebar padding. Fullscreen keeps DSH's own layout.
 const GUEST_TOPBAR_STYLE_ID = 'drg-guest-topbar'
-const GUEST_TOPBAR_CSS = [
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]){',
-  'position:relative!important;z-index:2!important;',
-  'box-sizing:border-box!important;',
-  // Lift the conversation header into the caption row so shell menu and remote controls share the top row.
-  // Tabs keep the plugin's own hover-driven visibility (--dsh-header-controls-opacity); forcing it visible
-  // makes the single-row topbar crowded and differs from the native Windows DSH.
-  'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
-  'height:var(--dsh-windows-titlebar-height)!important;',
-  'min-height:0!important;',
-  'padding:0 148px 0 20px!important;',
-  'display:flex!important;align-items:center!important;gap:16px!important;',
-  'background:var(--dsw-alias-bg-base)!important;',
-  'border-bottom:0.5px solid var(--dsw-alias-border-l3)!important;',
-  'overflow:hidden!important;',
-  '}',
-  // The center column clips its rounded box and starts below the frame titlebar padding: let the lifted
-  // header paint and receive clicks above that band without moving the sidebar below it.
-  'html[data-windows-titlebar]:not([data-fullscreen]) [class*="_centerCol"]:has(header[data-window-drag]){overflow:visible!important;}',
-  // DSH's conversation root starts below the titlebar band and clips its children: the lifted header is
-  // 40px above that box, so every clipping wrapper between the center column and the header must open.
-  'html[data-windows-titlebar]:not([data-fullscreen]) [class*="_centerCol"] div:has(header[data-window-drag]){overflow:visible!important;}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>[data-conversation-header-leading]{',
-  'flex:none!important;margin:0!important;',
-  '}',
-  // Both DSH's direct-tabs layout and the claude-style wrapper (titleRow + [data-dsh-view-tabs])
-  // are flex children of the header; the wrapper must be flexible while the title row takes the
-  // remaining width and the tabs keep their intrinsic width instead of squeezing the title to zero.
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>div:not([data-conversation-header-leading]){',
-  'flex:1 1 auto!important;min-width:0!important;min-height:0!important;margin:0!important;',
-  'padding-inline-start:0!important;display:flex!important;align-items:center!important;gap:10px!important;flex-wrap:nowrap!important;',
-  '}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_titleRow"]{',
-  'flex:1 1 auto!important;width:auto!important;min-width:0!important;margin:0!important;',
-  '}',
-  // Anchor the view tabs and header utilities to the viewport's right edge, like claude-style's native caption
-  // band. Keeping them inside the shrinking center column made an opened right sidebar push the tabs left.
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs]{',
-  'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,264px)!important;',
-  'top:calc(var(--dsh-windows-titlebar-height) / 2)!important;transform:translateY(-50%)!important;',
-  'flex:0 0 auto!important;width:auto!important;min-width:0!important;margin:0!important;padding:0!important;',
-  'min-height:0!important;align-items:center!important;flex-wrap:nowrap!important;justify-content:flex-end!important;gap:8px!important;',
-  'pointer-events:none!important;',
-  '}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_headerUtilities"]{',
-  'position:fixed!important;z-index:3!important;right:148px!important;',
-  'top:calc(var(--dsh-windows-titlebar-height) / 2)!important;transform:translateY(-50%)!important;',
-  'flex:0 0 auto!important;margin:0!important;padding:0!important;align-items:center!important;',
-  '}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_tabs"]{',
-  'flex:0 0 auto!important;width:auto!important;min-width:0!important;margin:0!important;padding:0!important;',
-  'min-height:0!important;align-items:center!important;flex-wrap:nowrap!important;',
-  '}',
-  // Keep claude-style's compact 6px tab rhythm; 20px made the right-hand tabs look crowded and pushed them
-  // far from the native alignment.
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs]{',
-  'flex-wrap:nowrap!important;min-height:0!important;align-items:center!important;gap:6px!important;',
-  '}',
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs] button{',
-  'white-space:nowrap!important;',
-  '}',
-  // dsh-claude-style hides the view-tabs wrapper by opacity only; an invisible full-width wrapper must not
-  // swallow clicks meant for the title row or small header controls until the header is hovered again.
-  'html[data-windows-titlebar]:not([data-fullscreen]) header[data-dsh-header-visibility="hidden"] [data-dsh-view-tabs] *{',
-  'pointer-events:none!important;',
-  '}',
-].join('')
+// Geometry comes from the guest mirror's measured WCO / titlebar height, already divided by body zoom into
+// layout pixels (--drg-header-band-*). The fallbacks cover a guest only until the mirror reports.
+const GUEST_TOPBAR_CSS = `
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]){position:relative!important;z-index:2!important;box-sizing:border-box!important;margin-top:calc(-1 * var(--drg-header-band-height, var(--dsh-windows-titlebar-height)))!important;height:var(--drg-header-band-height, var(--dsh-windows-titlebar-height))!important;min-height:0!important;padding:0 var(--drg-header-pad-right, var(--drg-header-band-right, 148px)) 0 20px!important;display:flex!important;align-items:center!important;gap:16px!important;background:var(--dsw-alias-bg-base)!important;border-bottom:0.5px solid var(--dsw-alias-border-l3)!important;overflow:hidden!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) [class*="_centerCol"]:has(header[data-window-drag]){overflow:visible!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) [class*="_centerCol"] div:has(header[data-window-drag]){overflow:visible!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>[data-conversation-header-leading]{flex:none!important;margin:0!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])>div:not([data-conversation-header-leading]){flex:1 1 auto!important;min-width:0!important;min-height:0!important;margin:0!important;padding-inline-start:0!important;display:flex!important;align-items:center!important;gap:10px!important;flex-wrap:nowrap!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_titleRow"]{flex:1 1 auto!important;width:auto!important;min-width:0!important;margin:0!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]):is(:not([data-dsh-header-band]),[data-dsh-header-band~=tabs]) [data-dsh-view-tabs]{position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,148px)!important;top:calc(var(--drg-header-band-height, var(--dsh-windows-titlebar-height)) / 2)!important;transform:translateY(-50%)!important;flex:0 0 auto!important;width:auto!important;min-width:0!important;margin:0!important;padding:0!important;min-height:0!important;align-items:center!important;flex-wrap:nowrap!important;justify-content:flex-end!important;gap:8px!important;pointer-events:none!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading])[data-dsh-header-band]:not([data-dsh-header-band~=tabs]) [data-dsh-view-tabs],html[data-windows-titlebar]:not([data-fullscreen])[data-drg-tabs-hidden] header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs]{display:none!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_headerUtilities"]{position:fixed!important;z-index:3!important;right:var(--drg-header-band-right,148px)!important;top:calc(var(--drg-header-band-height, var(--dsh-windows-titlebar-height)) / 2)!important;transform:translateY(-50%)!important;flex:0 0 auto!important;margin:0!important;padding:0!important;align-items:center!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [class*="_tabs"]{flex:0 0 auto!important;width:auto!important;min-width:0!important;margin:0!important;padding:0!important;min-height:0!important;align-items:center!important;flex-wrap:nowrap!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs]{flex-wrap:nowrap!important;min-height:0!important;align-items:center!important;gap:6px!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-window-drag]:has([data-conversation-header-leading]) [data-conversation-tabs] button{white-space:nowrap!important;}
+html[data-windows-titlebar]:not([data-fullscreen]) header[data-dsh-header-visibility="hidden"] [data-dsh-view-tabs] *{pointer-events:none!important;}
+`.replace(/\n/g, '')
 /** One round trip that takes the guest's intents and clears them: two calls let one queued between them be wiped. */
 // A wiped rail report never comes back, because the guest already recorded that state as reported.
 const TAKE_INTENTS_SCRIPT = '(function(){var q=window.__drgBridgeQueue||[];window.__drgBridgeQueue=[];return q})()'

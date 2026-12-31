@@ -3930,11 +3930,15 @@ test('the desktop caption lifts the conversation header into the top band withou
     assert.ok(topbar, 'the guest layout script must be injected')
     for (const rule of [
       'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
-      'height:var(--dsh-windows-titlebar-height)!important;',
+      'margin-top:calc(-1 * var(--drg-header-band-height, var(--dsh-windows-titlebar-height)))!important;',
+      'height:var(--drg-header-band-height, var(--dsh-windows-titlebar-height))!important;',
       'position:relative!important;z-index:2!important;',
-      'padding:0 148px 0 20px!important;',
-      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,264px)!important;',
+      'padding:0 var(--drg-header-pad-right, var(--drg-header-band-right, 148px)) 0 20px!important;',
+      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,148px)!important;',
+      ':is(:not([data-dsh-header-band]),[data-dsh-header-band~=tabs]) [data-dsh-view-tabs]{',
+      'header[data-window-drag]:has([data-conversation-header-leading])[data-dsh-header-band]:not([data-dsh-header-band~=tabs]) [data-dsh-view-tabs],',
+      'data-drg-tabs-hidden] header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs]{display:none!important;}',
+      'right:var(--drg-header-band-right,148px)!important;',
       'gap:6px!important;',
       '[data-dsh-view-tabs]{',
       'header[data-dsh-header-visibility=',
@@ -4532,13 +4536,16 @@ test('the guest mirror reports header geometry and the native grips only cover g
   assert.deepEqual(installed.dragGaps, [
     { left: 84, right: 400 },
     { left: 600, right: 800 },
-    { left: 1100, right: 1300 },
+    { left: 1100, right: 1292 },
   ])
   assert.equal(
     cssVars['--drg-view-tabs-right'],
-    '314px',
-    'the tabs reserve the right-sidebar toggle span and keep the 8px gap with a zoomed guest body',
+    '316px',
+    'the tabs reserve 28+2+gap for the sidebar toggle (2px margin included) with a 1.1 zoomed guest body',
   )
+  assert.equal(cssVars['--drg-header-band-height'], '36.36px', 'band height is the measured titlebar height / zoom')
+  assert.equal(cssVars['--drg-header-band-right'], '134.55px', 'controls + 8 visual inset divided by zoom = 148px')
+  assert.equal(parseFloat(cssVars['--drg-view-tabs-right']) * 1.1, 347.6, 'visual tabs inset keeps the 8px gap')
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',
@@ -4549,7 +4556,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
       dragGaps: [
         { left: 84, right: 400 },
         { left: 600, right: 800 },
-        { left: 1100, right: 1300 },
+        { left: 1100, right: 1292 },
       ],
     },
   ])
@@ -4847,6 +4854,257 @@ test('a Host without Windows notification support denies permission and never sh
   assert.equal(calls.at(-1).title, 'Ignored on unsupported host')
 })
 
+/** A minimal guest window for the sidebar mirror: WCO geometry, zoom, header parts and script-visible CSS vars. */
+function guestMirrorHarness(local, options = {}) {
+  const script = local.carrier.sidebarMirror()
+  const cssVars: Record<string, string> = {}
+  const attributes: Record<string, string> = {}
+  const probes: { x: number; y: number }[] = []
+  const state = options.state || {}
+  const documentElement = {
+    getAttribute: (name) => attributes[name] ?? null,
+    setAttribute: (name: string, value: string) => {
+      attributes[name] = value
+    },
+    removeAttribute: (name: string) => {
+      delete attributes[name]
+    },
+    style: {
+      setProperty: (name: string, value: string) => {
+        cssVars[name] = value
+      },
+    },
+  }
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  const guestWindow = {
+    document: {
+      documentElement,
+      body: {},
+      querySelector: (selector) => {
+        if (selector === 'header[data-window-drag]') return state.header ?? null
+        if (selector.includes('_headerUtilities')) return state.utilities ?? null
+        if (selector === '.dsh-claude-rightbar-close') return state.closeButton ?? null
+        if (selector === '[data-dsh-view-tabs]') return state.tabs ?? null
+        return null
+      },
+      querySelectorAll: (selector) => (selector.includes('[data-dsh-view-tabs]') && state.tabs ? [state.tabs] : []),
+      elementFromPoint: (x, y) => {
+        probes.push({ x, y })
+        return state.at ? state.at(x, y) : null
+      },
+    },
+    innerWidth: options.width ?? 1440,
+    navigator: options.wco === undefined ? undefined : { windowControlsOverlay: options.wco },
+    MutationObserver: FakeObserver,
+    ResizeObserver: FakeObserver,
+    addEventListener() {},
+    getComputedStyle: () => ({
+      zoom: options.zoom ?? 1,
+      gap: options.gap ?? '6px',
+      getPropertyValue: (name) => (options.css || {})[name] || '',
+    }),
+  }
+  const installed = new Function('window', 'return ' + script)(guestWindow)
+  return { installed, cssVars, attributes, probes }
+}
+
+test('the guest mirror derives caption-band geometry from WCO and divides it by body zoom', () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const tabs = () => ({
+    getBoundingClientRect: () => ({ left: 1100, right: 1400, top: 3, bottom: 29, width: 300, height: 26 }),
+  })
+  const blocked = { closest: (selector) => (selector.includes('button') ? blocked : null) }
+  const at = (x) => (x >= 400 && x < 600 ? blocked : null)
+  // 1440 wide, no utilities, 140px controls: the actions/utilities inset is controls + 8 = 148.
+  const plain = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1,
+    wco: {
+      visible: true,
+      getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
+    },
+    state: { tabs: tabs(), at },
+  })
+  assert.equal(plain.cssVars['--drg-header-band-right'], '148px')
+  assert.equal(plain.cssVars['--drg-header-band-height'], '40px')
+  assert.equal(
+    plain.cssVars['--drg-view-tabs-right'],
+    '148px',
+    'without utilities the tabs baseline is controls + 8 (148), not 156 or 264',
+  )
+  assert.equal(plain.cssVars['--drg-header-pad-right'], '456px', 'the title row reserves the fixed tabs span')
+  assert.deepEqual(plain.installed.dragGaps, [
+    { left: 84, right: 400 },
+    { left: 600, right: 1100 },
+  ])
+  assert.ok(
+    plain.probes.length > 0 && plain.probes.every((probe) => probe.y === 20),
+    'drag probes use the measured 40px band midpoint',
+  )
+  // zoom=1.25: layout insets are divided by zoom, so the visual right inset stays 148 (not 185).
+  const zoomed = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1.25,
+    wco: {
+      visible: true,
+      getTitlebarAreaRect: () => ({ width: 1152, height: 44, right: 1300, left: 0, top: 0, bottom: 44 }),
+    },
+    state: { tabs: tabs(), at },
+  })
+  assert.equal(zoomed.cssVars['--drg-header-band-right'], '118.4px')
+  assert.equal(parseFloat(zoomed.cssVars['--drg-header-band-right']) * 1.25, 148)
+  assert.equal(zoomed.cssVars['--drg-header-band-height'], '35.2px')
+  assert.equal(parseFloat(zoomed.cssVars['--drg-header-band-height']) * 1.25, 44)
+  assert.equal(zoomed.cssVars['--drg-view-tabs-right'], '118.4px')
+  assert.ok(
+    zoomed.probes.length > 0 && zoomed.probes.every((probe) => probe.y === 22),
+    'drag probes follow the measured 44px band, not raw 40/20',
+  )
+  // No WCO: DSH's clearance variable and the native 140px controls are the explicit fallback.
+  const fallback = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1,
+    css: { '--dsh-frame-top-clearance': '48px', '--dsh-windows-titlebar-height': '40px' },
+    state: { tabs: tabs(), at },
+  })
+  assert.equal(fallback.cssVars['--drg-header-band-height'], '48px')
+  assert.equal(fallback.cssVars['--drg-view-tabs-right'], '148px')
+  assert.ok(fallback.probes.every((probe) => probe.y === 24))
+})
+
+test('the guest mirror keeps tabs steady across the right sidebar toggle in English guests', () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const header = { getAttribute: (name) => (name === 'data-dsh-header-band' ? 'title actions' : null) }
+  const tabs = {
+    getBoundingClientRect: () => ({ left: 800, right: 1100, top: 3, bottom: 29, width: 300, height: 26 }),
+  }
+  let utilitiesBox = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
+  let utilityButtons = []
+  const utilities = {
+    getBoundingClientRect: () => utilitiesBox,
+    querySelectorAll: () => utilityButtons,
+  }
+  const open = (zoom) => {
+    // The rendered utilities add the 28px English collapse button, its 2px margin and the 6px flex gap = 36px.
+    utilitiesBox = { left: 1292 - 36 * zoom, right: 1292, top: 6, bottom: 34, width: 36 * zoom, height: 28 }
+    utilityButtons = [
+      {
+        getAttribute: (name) => (name === 'aria-label' ? 'Collapse right panel' : null),
+        getBoundingClientRect: () => ({ left: 1292 - 36 * zoom + 6, right: 1292 - 8 * zoom, width: 28, height: 28 }),
+      },
+    ]
+  }
+  const harness = (zoom) =>
+    guestMirrorHarness(local, {
+      width: 1440,
+      zoom,
+      wco: {
+        visible: true,
+        getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
+      },
+      state: { header, tabs, utilities },
+    })
+  const hiddenAt1 = harness(1)
+  assert.equal(
+    hiddenAt1.cssVars['--drg-view-tabs-right'],
+    '192px',
+    'hidden utilities still reserve the 28+2+6 toggle span plus the 8px tab gap',
+  )
+  open(1)
+  const openAt1 = harness(1)
+  assert.equal(openAt1.cssVars['--drg-view-tabs-right'], '192px', 'English collapse control keeps tabs at the same x')
+  // zoom=1.25: the 36px toggle becomes 45 visual px; both states keep the 201px visual inset (160.8 layout px).
+  open(1.25)
+  const openAtZoom = harness(1.25)
+  assert.equal(openAtZoom.cssVars['--drg-view-tabs-right'], '160.8px')
+  assert.equal(parseFloat(openAtZoom.cssVars['--drg-view-tabs-right']) * 1.25, 201)
+  // The class-based control is recognized without any label too.
+  utilitiesBox = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
+  utilityButtons = []
+  const close = {
+    getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+  }
+  const closedWithClass = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1,
+    wco: {
+      visible: true,
+      getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
+    },
+    state: { header, tabs, utilities, closeButton: close },
+  })
+  assert.equal(closedWithClass.cssVars['--drg-view-tabs-right'], '192px')
+  close.getBoundingClientRect = () => ({ left: 0, right: 28, top: 6, bottom: 34, width: 28, height: 28 })
+  utilitiesBox = { left: 1256, right: 1292, top: 6, bottom: 34, width: 36, height: 28 }
+  const openWithClass = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1,
+    wco: {
+      visible: true,
+      getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
+    },
+    state: { header, tabs, utilities, closeButton: close },
+  })
+  assert.equal(openWithClass.cssVars['--drg-view-tabs-right'], '192px', '.dsh-claude-rightbar-close stays still too')
+})
+
+test('the guest mirror drops tabs instead of overlapping the title or caption controls', () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const tabs = {
+    getBoundingClientRect: () => ({ left: 0, right: 0, top: 3, bottom: 29, width: 900, height: 26 }),
+  }
+  // Plain DSH guest without the native band solver: 900px of tabs cannot fit in an 800px window.
+  const plain = guestMirrorHarness(local, { width: 800, zoom: 1, state: { tabs } })
+  assert.equal(plain.attributes['data-drg-tabs-hidden'], '')
+  assert.equal(plain.cssVars['--drg-header-pad-right'], '148px')
+  // Native headerBand present: the solver's attribute (without `tabs`) is authoritative.
+  const dropped = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1,
+    state: {
+      tabs,
+      header: { getAttribute: (name) => (name === 'data-dsh-header-band' ? 'title actions' : null) },
+    },
+  })
+  assert.equal(dropped.attributes['data-drg-tabs-hidden'], '')
+  const kept = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1,
+    state: {
+      tabs,
+      header: { getAttribute: (name) => (name === 'data-dsh-header-band' ? 'title actions tabs' : null) },
+    },
+  })
+  assert.equal(kept.attributes['data-drg-tabs-hidden'], undefined)
+})
+
+test('drag-gap sampling uses the zoom-converted band midpoint and validates the tail probe', () => {
+  const local = loadClientPlugin({ document: fakeDocument() })
+  const blocked = { closest: (selector) => (selector.includes('button') ? blocked : null) }
+  const result = guestMirrorHarness(local, {
+    width: 1440,
+    zoom: 1.25,
+    wco: {
+      visible: true,
+      getTitlebarAreaRect: () => ({ width: 1152, height: 44, right: 1300, left: 0, top: 0, bottom: 44 }),
+    },
+    state: { at: (x) => (x === 1291 ? blocked : null) },
+  })
+  assert.equal(result.cssVars['--drg-header-band-height'], '35.2px')
+  assert.ok(
+    result.probes.length > 0 && result.probes.every((probe) => probe.y === 22),
+    'drag probes use the measured 44px band midpoint in visual pixels',
+  )
+  assert.ok(
+    result.probes.some((probe) => probe.x === 1291),
+    'the tail probe at the right edge must be sampled',
+  )
+  assert.deepEqual(result.installed.dragGaps, [], 'a blocked final probe suppresses the tail gap')
+})
+
 test('session title mount replaces only fallback labels and observes rows that mount later', () => {
   const client = loadClientPlugin()
   const rows = []
@@ -5002,11 +5260,15 @@ test('the desktop caption lifts the conversation header into the top band withou
     assert.ok(topbar, 'the guest layout script must be injected')
     for (const rule of [
       'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:calc(-1 * var(--dsh-windows-titlebar-height))!important;',
-      'height:var(--dsh-windows-titlebar-height)!important;',
+      'margin-top:calc(-1 * var(--drg-header-band-height, var(--dsh-windows-titlebar-height)))!important;',
+      'height:var(--drg-header-band-height, var(--dsh-windows-titlebar-height))!important;',
       'position:relative!important;z-index:2!important;',
-      'padding:0 148px 0 20px!important;',
-      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,264px)!important;',
+      'padding:0 var(--drg-header-pad-right, var(--drg-header-band-right, 148px)) 0 20px!important;',
+      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,148px)!important;',
+      ':is(:not([data-dsh-header-band]),[data-dsh-header-band~=tabs]) [data-dsh-view-tabs]{',
+      'header[data-window-drag]:has([data-conversation-header-leading])[data-dsh-header-band]:not([data-dsh-header-band~=tabs]) [data-dsh-view-tabs],',
+      'data-drg-tabs-hidden] header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs]{display:none!important;}',
+      'right:var(--drg-header-band-right,148px)!important;',
       'gap:6px!important;',
       '[class*=\\"_centerCol\\"]:has(header[data-window-drag]){overflow:visible!important;}',
     ]) {
@@ -5102,13 +5364,16 @@ test('the guest mirror reports header geometry and the native grips only cover g
   assert.deepEqual(installed.dragGaps, [
     { left: 84, right: 400 },
     { left: 600, right: 800 },
-    { left: 1100, right: 1300 },
+    { left: 1100, right: 1292 },
   ])
   assert.equal(
     cssVars['--drg-view-tabs-right'],
-    '314px',
-    'the tabs reserve the right-sidebar toggle span and keep the 8px gap with a zoomed guest body',
+    '316px',
+    'the tabs reserve 28+2+gap for the sidebar toggle (2px margin included) with a 1.1 zoomed guest body',
   )
+  assert.equal(cssVars['--drg-header-band-height'], '36.36px', 'band height is the measured titlebar height / zoom')
+  assert.equal(cssVars['--drg-header-band-right'], '134.55px', 'controls + 8 visual inset divided by zoom = 148px')
+  assert.equal(parseFloat(cssVars['--drg-view-tabs-right']) * 1.1, 347.6, 'visual tabs inset keeps the 8px gap')
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',
@@ -5119,7 +5384,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
       dragGaps: [
         { left: 84, right: 400 },
         { left: 600, right: 800 },
-        { left: 1100, right: 1300 },
+        { left: 1100, right: 1292 },
       ],
     },
   ])
