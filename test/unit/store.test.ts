@@ -10,11 +10,15 @@ const silent = { warn() {}, info() {}, debug() {}, error() {} }
 const tempDir = (prefix) => mkdtemp(path.join(tmpdir(), prefix))
 const storeOn = (medium, logger = silent) => new HostStore({ medium, logger })
 
-function fakeDomainService() {
+function fakeDomainService(failures = []) {
   const handles = []
+  const pending = [...failures]
+  let opens = 0
   const service = {
     async open(spec) {
       assert.equal(spec.name, 'dsh_remote_go')
+      opens += 1
+      if (pending.length > 0) throw pending.shift()
       let value = { hosts: [], settings: null }
       const handle = {
         global: {
@@ -32,7 +36,7 @@ function fakeDomainService() {
       return handle
     },
   }
-  return { service, handles, value: () => handles.at(-1)?.global.get() }
+  return { service, handles, opens: () => opens, value: () => handles.at(-1)?.global.get() }
 }
 
 test('a fresh store has defaults and no hosts', async () => {
@@ -133,6 +137,62 @@ test('a composition without a storage domain keeps working in memory', async () 
   )
   const created = await store.upsertHost({ name: 'memory', address: 'memory.example' })
   assert.equal(store.getHost(created.id).name, 'memory')
+})
+
+test('the storage-domain medium retries an already-open domain within one read and reuses the opened handle', async () => {
+  const stateDir = await tempDir('dsh-remote-go-retry-')
+  try {
+    const alreadyOpen = () => Object.assign(new Error('storage domain is already open'), { code: 'already-open' })
+    const fake = fakeDomainService([alreadyOpen(), alreadyOpen()])
+    const medium = createStateMedium({ get: () => fake.service, stateDir, logger: silent })
+    // The retries happen inside this first call; the empty state dir means there are no legacy files to import.
+    const first = await medium.read()
+    assert.equal(first.document, null)
+    assert.equal(fake.opens(), 3, 'read retried until the domain was free')
+    const document = { hosts: [{ id: 'h_1', name: 'retry', address: 'retry.example' }], settings: null, uiState: {} }
+    await medium.write(document)
+    assert.equal(fake.opens(), 3, 'write reuses the handle a successful open produced')
+    assert.deepEqual(fake.value(), document)
+    assert.deepEqual((await medium.read()).document, document)
+    medium.dispose()
+    assert.equal(fake.handles[0].closed, true)
+  } finally {
+    await rm(stateDir, { recursive: true, force: true })
+  }
+})
+
+test('the storage-domain medium retries already-open within a write', async () => {
+  const stateDir = await tempDir('dsh-remote-go-write-retry-')
+  try {
+    const alreadyOpen = Object.assign(new Error('storage domain is already open'), { code: 'already-open' })
+    const fake = fakeDomainService([alreadyOpen])
+    const medium = createStateMedium({ get: () => fake.service, stateDir, logger: silent })
+    const document = { hosts: [], settings: { defaultPort: 2222 }, uiState: {} }
+    await medium.write(document)
+    assert.equal(fake.opens(), 2, 'write retried inside the same call')
+    assert.deepEqual(fake.value(), document)
+  } finally {
+    await rm(stateDir, { recursive: true, force: true })
+  }
+})
+
+test('a non-already-open failure is not latched and the next write succeeds', async () => {
+  const stateDir = await tempDir('dsh-remote-go-unlatched-')
+  try {
+    const fake = fakeDomainService([new Error('storage backend exploded')])
+    const medium = createStateMedium({ get: () => fake.service, stateDir, logger: silent })
+    const first = { hosts: [], settings: { defaultPort: 2200 }, uiState: {} }
+    await assert.rejects(medium.write(first), /the DSH storage domain is unavailable/)
+    assert.equal(fake.opens(), 1, 'a plain error is not retried')
+    assert.equal(fake.handles.length, 0)
+    // The failed open was not cached: the next call tries again and succeeds.
+    const second = { hosts: [], settings: { defaultPort: 2201 }, uiState: {} }
+    await medium.write(second)
+    assert.equal(fake.opens(), 2, 'the next write opened the domain again')
+    assert.deepEqual(fake.value(), second)
+  } finally {
+    await rm(stateDir, { recursive: true, force: true })
+  }
 })
 
 test('state paths resolve from DSH_HOME or the user home', () => {

@@ -30,6 +30,21 @@ const DOMAIN_SPEC = {
   },
 }
 
+/** A plugin reload can overlap the previous activation's asynchronous domain close, so `already-open` is transient:
+ * wait for that close within a bounded window instead of latching the medium as failed. */
+const OPEN_ATTEMPTS = 20
+const OPEN_RETRY_DELAY_MS = 100
+
+function isAlreadyOpen(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: string }).code === 'already-open'
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
 interface LegacyReadResult {
   status: 'ok' | 'absent' | 'corrupt'
   value: unknown
@@ -112,25 +127,32 @@ export function createStateMedium(options: StateMediumOptions): StateMedium {
   const storage = service
   let domain: DomainHandle | null = null
   let opening: Promise<DomainHandle | null> | null = null
-  let failed = false
 
-  async function open(): Promise<DomainHandle | null> {
-    if (domain !== null) return domain
-    if (failed) return null
-    if (opening !== null) return opening
-    opening = (async () => {
+  async function openWithRetry(): Promise<DomainHandle | null> {
+    for (let attempt = 1; attempt <= OPEN_ATTEMPTS; attempt += 1) {
       try {
         const handle = await storage.open(DOMAIN_SPEC)
         domain = handle
         return handle
       } catch (error) {
-        failed = true
-        logger.error?.('[dsh-remote-go] could not open the storage domain:', error)
-        return null
-      } finally {
-        opening = null
+        if (!isAlreadyOpen(error) || attempt === OPEN_ATTEMPTS) {
+          logger.error?.('[dsh-remote-go] could not open the storage domain:', error)
+          return null
+        }
+        // The previous activation's cleanup is asynchronous; yield to the event loop and let it close the domain
+        // before trying again. A failed open is never latched: the next read/write starts a fresh open.
+        await delay(OPEN_RETRY_DELAY_MS)
       }
-    })()
+    }
+    return null
+  }
+
+  function open(): Promise<DomainHandle | null> {
+    if (domain !== null) return Promise.resolve(domain)
+    if (opening !== null) return opening
+    opening = openWithRetry().finally(() => {
+      opening = null
+    })
     return opening
   }
 
