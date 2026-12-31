@@ -259,7 +259,36 @@ function mountSidebarMirror(win: Window): unknown {
         if (utilities && typeof utilities.getBoundingClientRect === 'function') {
           var box = utilities.getBoundingClientRect()
           if (box && box.width > 1 && box.height > 1 && isFinite(box.left)) {
-            var computed = Math.round((win.innerWidth - box.left + 8) / zoom)
+            // Opening the right sidebar adds its collapse button to the utilities. The native caption band keeps
+            // the tabs fixed and lets the utilities keep their left edge: reserve that button's span even while it
+            // is not rendered, so toggling the sidebar no longer slides the tabs left.
+            var reserveLeft = box.left
+            var collapseVisible = false
+            if (typeof utilities.querySelectorAll === 'function') {
+              var utilityButtons = utilities.querySelectorAll('button')
+              for (var b = 0; b < utilityButtons.length; b += 1) {
+                var label =
+                  (utilityButtons[b].getAttribute('title') || '') +
+                  ' ' +
+                  (utilityButtons[b].getAttribute('aria-label') || '')
+                if (label.indexOf('\u6536\u8d77\u53f3\u4fa7') === -1) continue
+                var br = utilityButtons[b].getBoundingClientRect()
+                if (br && br.width > 1 && br.height > 1) {
+                  collapseVisible = true
+                  break
+                }
+              }
+              if (!collapseVisible) {
+                var gap = 6
+                if (typeof win.getComputedStyle === 'function') {
+                  var utilityStyle = win.getComputedStyle(utilities)
+                  var parsedGap = parseFloat(utilityStyle.gap || utilityStyle.columnGap)
+                  if (isFinite(parsedGap) && parsedGap > 0) gap = parsedGap
+                }
+                reserveLeft = box.left - (28 + gap) * zoom
+              }
+            }
+            var computed = Math.round((win.innerWidth - reserveLeft + 8) / zoom)
             if (computed > right) right = computed
           }
         }

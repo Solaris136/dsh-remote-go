@@ -4498,6 +4498,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
   }
   const utilities = {
     getBoundingClientRect: () => ({ left: 1140, right: 1292, top: 6, bottom: 34, width: 152, height: 28 }),
+    querySelectorAll: () => [],
   }
   const guestWindow = {
     document: {
@@ -4516,6 +4517,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
     addEventListener() {},
     getComputedStyle: () => ({
       zoom: 1.1,
+      gap: '6px',
       getPropertyValue: (name) => {
         if (name === '--dsh-windows-titlebar-height') return '40px'
         if (name === '--dsh-windows-menu-start') return '48px'
@@ -4532,7 +4534,11 @@ test('the guest mirror reports header geometry and the native grips only cover g
     { left: 600, right: 800 },
     { left: 1100, right: 1300 },
   ])
-  assert.equal(cssVars['--drg-view-tabs-right'], '280px', 'the 8px gap is corrected for a zoomed guest body')
+  assert.equal(
+    cssVars['--drg-view-tabs-right'],
+    '314px',
+    'the tabs reserve the right-sidebar toggle span and keep the 8px gap with a zoomed guest body',
+  )
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',
@@ -5062,6 +5068,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
   }
   const utilities = {
     getBoundingClientRect: () => ({ left: 1140, right: 1292, top: 6, bottom: 34, width: 152, height: 28 }),
+    querySelectorAll: () => [],
   }
   const guestWindow = {
     document: {
@@ -5080,6 +5087,7 @@ test('the guest mirror reports header geometry and the native grips only cover g
     addEventListener() {},
     getComputedStyle: () => ({
       zoom: 1.1,
+      gap: '6px',
       getPropertyValue: (name) => {
         if (name === '--dsh-windows-titlebar-height') return '40px'
         if (name === '--dsh-windows-menu-start') return '48px'
@@ -5096,7 +5104,11 @@ test('the guest mirror reports header geometry and the native grips only cover g
     { left: 600, right: 800 },
     { left: 1100, right: 1300 },
   ])
-  assert.equal(cssVars['--drg-view-tabs-right'], '280px', 'the 8px gap is corrected for a zoomed guest body')
+  assert.equal(
+    cssVars['--drg-view-tabs-right'],
+    '314px',
+    'the tabs reserve the right-sidebar toggle span and keep the 8px gap with a zoomed guest body',
+  )
   assert.deepEqual(guestWindow.__drgBridgeQueue, [
     {
       action: 'caption-sidebar',
