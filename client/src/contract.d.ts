@@ -362,6 +362,11 @@ interface CarrierEntry {
   /** Desktop guest only. */
   lease?: string
   view?: WebviewElement
+  grip?: HTMLElement | null
+  caption?: { height: number } | null
+  captionApplied?: boolean
+  sidebarCollapsed?: boolean | null
+  sidebarStart?: string
   /** Remote UI state persistence (desktop guest only). */
   uiStateTimer?: TimerHandle | null
   uiStateLast?: string
@@ -433,6 +438,8 @@ interface GuestIntentLike {
   code?: unknown
   hostId?: unknown
   target?: unknown
+  collapsed?: unknown
+  start?: unknown
   tag?: unknown
   title?: unknown
   body?: unknown
@@ -462,6 +469,8 @@ interface SafeGuestIntent {
   silent?: boolean
   active?: boolean
 }
+/** The rail report a guest queues: `{ collapsed, start }` from `mountSidebarMirror`. */
+type GuestSidebarReport = { collapsed: unknown; start?: unknown }
 
 // ---- the host switcher row ------------------------------------------------------------------
 

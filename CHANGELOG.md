@@ -26,7 +26,7 @@
 
 ### 修复
 
-- **远端顶栏恢复默认布局**：移除 Windows 整窗接管时对远端顶栏的占管——不再向 guest 注入 `data-windows-titlebar` 标记、`--dsh-windows-titlebar-height`、`#drg-guest-topbar` 样式或拖拽覆盖层，不再抬升/固定 header、视图标签与顶栏工具区，也不再隐藏或摘除页签。桌面 carrier 改从本地标题栏带下方开始（全屏时贴顶），本地「应用/编辑」菜单和拖拽区留在本地页面；主机切换条仍注入远端左侧栏顶部。由此修复远端页签大量折叠进「…」、主代理/子代理与会话标题下拉点击无响应、插件详情页右栏无法上下滚动，以及实体 `Ctrl+Alt+K` 无法触发远端搜索等问题。
+- **远端顶栏恢复上游默认处理**：撤掉 PR 分支额外加的远端顶栏占管——不再注入 `#drg-guest-topbar` 样式、视图标签/顶栏工具区的 `position:fixed` 改写、`_centerCol` 的 `overflow:visible` 改写与拖拽 gap 扫描/多条 grip，也不再隐藏或摘除页签。恢复上游既有的 caption 机制：有标题栏带时向 guest 注入 `data-windows-titlebar` / `--dsh-windows-titlebar-height` / `data-fullscreen`，桌面 carrier 占满窗口（`top:0`）并补回标题栏拖拽条与 `drg-caption-live`，guest 侧栏折叠时本地标题栏菜单跟随 `--dsh-windows-menu-start`。由此修复页签大量折叠进「…」、主代理/子代理与会话标题下拉点击无响应、插件详情页右栏无法上下滚动，以及实体 `Ctrl+Alt+K` 无法触发远端搜索等问题；主机切换条仍注入远端左侧栏顶部。
 **快捷键、通知与声音按焦点侧接管**：远端 guest 聚焦时，DSH 桌面壳主进程在 `before-input-event` 捕获的快捷键经 `dshDesktop.keyboard` 订阅转交给当前活动的远端 guest，并按 `desktop:* → web:*` 绑定表映射（如 `Ctrl+K → Ctrl+Alt+K`、`Ctrl+N → Ctrl+Alt+N`、`Ctrl+B → Ctrl+Alt+B`、`Ctrl+, → Ctrl+Alt+,`、`Ctrl+P/T/O/W/R`、`Ctrl+Alt+O → Ctrl+Shift+O`、`Ctrl+Alt+B → Ctrl+Shift+B`、`Ctrl+Alt+F → Ctrl+Shift+F`、`Ctrl+Shift+A → Ctrl+Alt+A` 等）；只有当前显示的 host lease 生效，本地输入框/对话框聚焦时不转发，切回本地、切换主机或隐藏接管层时释放焦点与音频。
 - **远端音频随焦点暂停/恢复**：能力桥注入的焦点门控包装 `Audio` / `HTMLMediaElement` 与 `AudioContext`，远端失焦时暂停播放中的媒体、挂起运行中的 WebAudio（桌面端同时 `setAudioMuted`），本地聚焦时不启动远端新请求的声音；远端重新聚焦或切回远端时恢复此前播放的媒体/上下文。注入前已创建、之后创建节点并 `connect()` 的 WebAudio 上下文也会被识别。远端 `Notification` 仍只经 Windows Toast 投递一次，本地 DSH 通知不受影响。
 

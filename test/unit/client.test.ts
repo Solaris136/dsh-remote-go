@@ -464,6 +464,10 @@ function guestScripts(view, reply = () => 'ok') {
   }
   return calls
 }
+function menuStartOf(doc) {
+  return doc.documentElement.style.getPropertyValue('--dsh-windows-menu-start')
+}
+
 /** A local page with the switcher row installed; `faceOf` applies the plugin when a test needs its intents. */
 function localPage(options = {}) {
   const dom = fakeDom(options)
@@ -1645,54 +1649,51 @@ test('the takeover carrier hands the window to the guest and injects the switche
   assert.deepEqual(released, ['lease-1'])
 })
 
-test('a desktop carrier starts below the host titlebar and leaves the guest topbar untouched', async () => {
+test('a caption window hands the band to the guest and keeps the window draggable', async () => {
   const { doc, local, released } = takeoverPage({ caption: '40px' })
   try {
     assert.equal((await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })).ok, true)
     const root = carrierRoot(doc)
     assert.ok(root, 'the carrier must be mounted on document.body')
-    assert.match(root.style.cssText, /top:40px/, 'the carrier starts below the local titlebar band')
-    assert.equal(
-      root.children.some((node) => node.className === 'drg-carrier-grip'),
-      false,
-      'no drag overlay covers the remote page',
-    )
-    assert.equal(
-      root.children.some((node) => /app-region:\s*drag/.test(node.style.cssText || '')),
-      false,
-      'no native drag region is handed over the guest',
-    )
+    assert.match(root.style.cssText, /top:0/)
+    const grip = root.children.find((node) => node.className === 'drg-carrier-grip')
+    assert.ok(grip, 'a guest that covers the band must give the window drag back')
+    assert.match(grip.style.cssText, /app-region:drag/)
+    assert.match(grip.style.cssText, /left:84px/)
+    assert.match(grip.style.cssText, /height:40px/)
     const view = carrierView(root)
     const calls = guestScripts(view, (code) => (code.includes('function mountHostRow') ? 'installed' : 'ok'))
     fire(view, 'dom-ready')
     await settle()
-    fire(view, 'did-stop-loading')
-    await settle()
-    for (const code of calls) {
-      assert.equal(code.includes('data-windows-titlebar'), false, 'no caption marker is injected')
-      assert.equal(code.includes('--dsh-windows-titlebar-height'), false, 'no caption band variable is injected')
-      assert.equal(code.includes('drg-guest-topbar'), false, 'no topbar CSS is injected')
-      assert.equal(code.includes('drg-header-band'), false, 'no header/tabs geometry rewrite is injected')
-      assert.equal(code.includes('data-drg-tabs-hidden'), false, 'no tabs are hidden')
-      assert.equal(code.includes('data-fullscreen'), false, 'no fullscreen marker is mirrored into the guest')
-      assert.equal(/position:fixed!important/.test(code), false, 'the guest topbar is never rewritten')
-      assert.equal(code.includes('mountSidebarMirror'), false, 'the caption mirror script is gone')
-    }
-    assert.equal(ranScript(calls, 'function mountHostRow'), true, 'the host switcher row is still injected')
-    assert.equal(ranScript(calls, '#drg-host-row{'), true, 'the host switcher row keeps its own style')
+    assert.ok(
+      calls.some(
+        (code) =>
+          code.includes('data-windows-titlebar') &&
+          code.includes('--dsh-windows-titlebar-height') &&
+          code.includes('40px'),
+      ),
+      'the guest must be told the band the local page reserves',
+    )
     assert.equal(
       doc.documentElement.classList.contains('drg-caption-live'),
-      false,
-      'host menus stay in the host titlebar',
+      true,
+      'the shell caption menus have to stay above a guest that owns the band',
     )
-    assert.equal(
-      doc.documentElement.style.getPropertyValue('--dsh-windows-menu-start'),
-      '',
-      'the host menubar inset is left to the local page',
-    )
+    doc.documentElement.setAttribute('data-fullscreen', 'true')
+    calls.length = 0
+    fire(view, 'did-stop-loading')
+    await settle()
+    const captionAt = calls.findIndex((code) => code.includes('data-windows-titlebar'))
+    const rowAt = calls.findIndex((code) => code.includes('function mountHostRow'))
+    assert.ok(rowAt >= 0, 'the row script must still run')
+    assert.ok(captionAt >= 0 && captionAt < rowAt, 'the caption must be applied first')
+    assert.match(calls[captionAt], /toggleAttribute\("data-fullscreen",true\)/)
     fire(view, 'did-fail-load', { isMainFrame: true, errorCode: -2 })
     await settle()
-    assert.match(root.style.cssText, /top:40px/, 'a failed load keeps the host band reserved')
+    assert.equal(root.style.top, '40px')
+    assert.equal(grip.style.display, 'none')
+    local.carrier.hide()
+    assert.equal(doc.documentElement.classList.contains('drg-caption-live'), false)
   } finally {
     await local.carrier.close()
   }
@@ -1700,57 +1701,235 @@ test('a desktop carrier starts below the host titlebar and leaves the guest topb
   assert.deepEqual(released, ['lease-1'])
 })
 
-test('without a host caption band the carrier keeps the web fallback offset', async () => {
-  const { doc, local } = takeoverPage()
+test('a guest that refuses the caption script stays below the local band', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
   try {
     await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
     const root = carrierRoot(doc)
-    assert.match(root.style.cssText, /top:40px/, 'the web fallback offset stays')
-    assert.equal(
-      root.children.some((node) => node.className === 'drg-carrier-grip'),
-      false,
-    )
+    const grip = root.children.find((node) => node.className === 'drg-carrier-grip')
+    const view = carrierView(root)
+    guestScripts(view, () => null)
+    fire(view, 'dom-ready')
+    await settle()
+    assert.equal(root.style.top, '40px', 'the guest must not overlap the local band')
+    assert.equal(grip.style.display, 'none', 'the drag strip is only for the covered band')
+    assert.equal(doc.documentElement.classList.contains('drg-caption-live'), false)
   } finally {
     await local.carrier.close()
   }
 })
 
-test('the default topbar drops the caption mirror and keeps the host row script', () => {
+test('the guest mirror reports the rail state and the authority inset on the bridge queue', () => {
   const local = loadClientPlugin({ document: fakeDocument() })
-  assert.equal(local.carrier.sidebarMirror, undefined, 'the caption/topbar mirror script is gone')
-  assert.equal(local.carrier.captionMenuStart, undefined, 'the caption menubar override is gone')
-  const rowScript = local.carrier.script()
-  assert.ok(rowScript.includes('function mountHostRow'), 'the host switcher row is still shipped')
-  assert.ok(rowScript.includes('#drg-host-row{'), 'the host switcher row keeps its style')
-  assert.equal(rowScript.includes('drg-guest-topbar'), false)
-  assert.equal(rowScript.includes('data-windows-titlebar'), false)
-  assert.match(local.carrier.intentsScript(), /__drgBridgeQueue/)
+  // The guest hands over DSH's resolved value; these two are the fallback for a guest that cannot answer: 84px = the
+  // collapsed rail's controls (12px toggle + 28, 48px new-session + 28, 8px air); 48px = the shell default.
+  assert.equal(local.carrier.captionMenuStart(true, ''), '84px', 'a collapsed rail ends its controls at 84px')
+  assert.equal(local.carrier.captionMenuStart(false, ''), '48px', 'an expanded sidebar keeps the preload default')
+  assert.equal(local.carrier.captionMenuStart(true, ' 96px '), '96px', 'the guest value wins over the fallback')
+  assert.equal(local.carrier.captionMenuStart(true, 'garbage'), '84px', 'an unreadable value falls back')
+  assert.equal(local.carrier.captionMenuStart(true, '9999px'), '84px', 'an absurd inset is not copied')
+  const script = local.carrier.sidebarMirror()
+  assert.match(script, /^\(function mountSidebarMirror\(win\)/)
+  const observers = []
+  class FakeObserver {
+    constructor(callback) {
+      this.callback = callback
+      observers.push(this)
+    }
+    observe() {}
+    disconnect() {}
+  }
+  let rail = false
+  let resolved = ''
+  const guestWindow = {
+    document: {
+      documentElement: {},
+      querySelector: (selector) =>
+        selector === '[data-sidebar-collapsed]' && rail ? { getAttribute: () => 'true' } : null,
+    },
+    MutationObserver: FakeObserver,
+    // The guest carries the desktop marker, so DSH's sidebar rule resolves the menubar inset there.
+    getComputedStyle: () => ({ getPropertyValue: (name) => (name === '--dsh-windows-menu-start' ? resolved : '') }),
+  }
+  const install = (win) => new Function('window', 'return ' + script)(win)
+  assert.deepEqual(
+    install(guestWindow),
+    { collapsed: false, start: '' },
+    'the record at install time tells the host where to start',
+  )
+  assert.deepEqual(guestWindow.__drgBridgeQueue, [{ action: 'caption-sidebar', collapsed: false, start: '' }])
+  // The remote UI marks the frame it collapsed, and its own rule raises the inset: report both.
+  rail = true
+  resolved = ' 84px '
+  observers[0].callback()
+  assert.deepEqual(guestWindow.__drgBridgeQueue.at(-1), { action: 'caption-sidebar', collapsed: true, start: '84px' })
+  observers[0].callback()
+  assert.equal(guestWindow.__drgBridgeQueue.length, 2, 'a state that did not change is not reported again')
+  // The host replaces the queue after every drain, so a report must never cache the old array.
+  guestWindow.__drgBridgeQueue = []
+  rail = false
+  resolved = ''
+  observers[0].callback()
+  assert.deepEqual(guestWindow.__drgBridgeQueue, [{ action: 'caption-sidebar', collapsed: false, start: '' }])
+  assert.equal(install(guestWindow), 'already', 'a second install into the same document is a no-op')
+  // A guest that cannot resolve the variable still reports the rail state: the host falls back.
+  const bare = {
+    document: { documentElement: {}, querySelector: () => ({ getAttribute: () => 'true' }) },
+    MutationObserver: FakeObserver,
+  }
+  assert.deepEqual(install(bare), { collapsed: true, start: '' })
+  const throwing = {
+    document: bare.document,
+    MutationObserver: FakeObserver,
+    getComputedStyle() {
+      throw new Error('detached')
+    },
+  }
+  assert.deepEqual(install(throwing), { collapsed: true, start: '' })
 })
 
-test('the guest intent poll ignores stale caption reports and still dispatches switcher clicks', async () => {
+test('a collapsed guest rail moves the local caption menubar with it', async () => {
+  const { doc, local, released } = takeoverPage({ caption: '40px' })
+  const takeScript = local.carrier.intentsScript()
+  try {
+    assert.equal((await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })).ok, true)
+    const view = carrierView(carrierRoot(doc))
+    // The guest answers in the order the carrier asks: caption, rail state, row, then the queue.
+    let drained = false
+    guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) return { collapsed: true, start: '84px' }
+      if (code.includes('mountHostRow')) return 'installed'
+      if (code !== takeScript) return 'ok'
+      const pending = drained ? [] : [{ action: 'caption-sidebar', collapsed: false, start: '' }]
+      drained = true
+      return pending
+    })
+    fire(view, 'dom-ready')
+    await settle()
+    assert.equal(menuStartOf(doc), '48px', 'until the rail reports, the shell default holds the band')
+    fire(view, 'did-stop-loading')
+    await settle()
+    assert.equal(menuStartOf(doc), '84px', 'the collapsed rail leaves the band to the new-session control first')
+    // The rail reports its later expansion through the same queue the row's clicks use.
+    await settle(520)
+    assert.equal(menuStartOf(doc), '48px', 'an expanded rail hands the 48px start back')
+    local.carrier.hide()
+    assert.equal(menuStartOf(doc), '', 'the local page takes the band and its own sidebar rule back')
+  } finally {
+    await local.carrier.close()
+  }
+  assert.deepEqual(released, ['lease-1'])
+})
+
+test('a rail report queued while the host drains is neither dropped nor dispatched', async () => {
   const { doc, local } = takeoverPage({ caption: '40px' })
+  // The real plugin must be applied: a leaked caption intent would then act like a row click.
   runApply(local)
   const takeScript = local.carrier.intentsScript()
-  let round = 0
+  // The report queued while the host takes the previous one carries its `target`, so falling through would switch.
+  const late = { action: 'caption-sidebar', collapsed: true, start: '84px', target: 'local' }
+  const guestQueue = [{ action: 'caption-sidebar', collapsed: false, start: '' }]
+  let drained = 0
+  let legacyClear = false
   try {
     assert.equal((await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })).ok, true)
     const view = carrierView(carrierRoot(doc))
     guestScripts(view, (code) => {
+      if (code.includes('mountSidebarMirror')) return { collapsed: true, start: '84px' }
       if (code.includes('mountHostRow')) return 'installed'
       if (code === takeScript) {
-        round += 1
-        if (round === 1) return [{ action: 'caption-sidebar', collapsed: true, start: '84px', target: 'local' }]
-        if (round === 2) return [{ target: 'local' }]
-        return []
+        // One round trip takes and clears together; a report pushed right after it stays queued.
+        const taken = guestQueue.splice(0, guestQueue.length)
+        if (drained === 0) guestQueue.push(late)
+        drained += 1
+        return taken
+      }
+      if (code === 'window.__drgBridgeQueue || []') {
+        // The two-call protocol this replaced: read, then a clear that wiped whatever the guest queued in between.
+        const taken = guestQueue.slice()
+        if (drained === 0) guestQueue.push(late)
+        drained += 1
+        return taken
+      }
+      if (code === 'window.__drgBridgeQueue = []') {
+        guestQueue.length = 0
+        legacyClear = true
       }
       return 'ok'
     })
+    fire(view, 'dom-ready')
     fire(view, 'did-stop-loading')
-    await settle(60)
-    await settle(460)
-    assert.equal(local.carrier.shown(), 'h_a', 'a stale rail report never acts like a switcher click')
-    await settle(460)
-    assert.equal(local.carrier.shown(), null, 'a real row click still switches host')
+    await settle()
+    assert.equal(menuStartOf(doc), '84px', 'the mirror install is adopted at once')
+    // First poll round: the queued report is applied, and the late one is queued during it.
+    await settle(520)
+    assert.equal(menuStartOf(doc), '48px')
+    // Second round: the report queued during the first one must still arrive.
+    await settle(700)
+    assert.equal(menuStartOf(doc), '84px', 'the report queued during the drain must not be lost')
+    assert.equal(legacyClear, false, 'the intents must be taken and cleared in one round trip')
+    assert.equal(local.carrier.shown(), 'h_a', 'nor may it reach the switcher dispatch')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('a navigation forgets the rail state of the document it replaced', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const railAnswer = (collapsed, start) => (code) => {
+      if (code.includes('mountSidebarMirror')) return { collapsed, start }
+      if (code.includes('mountHostRow')) return 'installed'
+      return 'ok'
+    }
+    guestScripts(view, railAnswer(true, '84px'))
+    fire(view, 'dom-ready')
+    fire(view, 'did-stop-loading')
+    await settle()
+    assert.equal(menuStartOf(doc), '84px')
+    // The remote page navigates again: its new document has not reported a rail, so fall back to the shell default.
+    guestScripts(view, railAnswer(false, ''))
+    fire(view, 'dom-ready')
+    await settle()
+    assert.equal(menuStartOf(doc), '48px', 'the replaced document’s rail must not be written onto this band')
+  } finally {
+    await local.carrier.close()
+  }
+})
+
+test('the browser carrier leaves the caption menubar to the local page', async () => {
+  const doc = fakeDocument()
+  const local = loadClientPlugin({ document: doc })
+  assert.equal((await local.carrier.open({ hostId: 'h_a', url: '/dsh-remote-go/remote/h_a/?token=abc' })).ok, true)
+  assert.equal(local.carrier.shown(), 'h_a')
+  assert.equal(menuStartOf(doc), '', 'the browser build has no caption band of its own: the local page keeps its rule')
+  local.carrier.hide()
+  assert.equal(menuStartOf(doc), '')
+  await local.carrier.close()
+})
+
+test('the desktop caption uses the native DSH layout and never injects our topbar takeover CSS', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, (code) => (code.includes('function mountHostRow') ? 'installed' : 'ok'))
+    fire(view, 'dom-ready')
+    await settle()
+    fire(view, 'did-stop-loading')
+    await settle()
+    assert.equal(ranScript(calls, 'function mountHostRow'), true, 'the host switcher row is still injected')
+    assert.equal(ranScript(calls, '#drg-host-row{'), true, 'the host switcher row keeps its own style')
+    assert.equal(ranScript(calls, 'mountSidebarMirror'), true, 'the default rail mirror is installed')
+    for (const code of calls) {
+      assert.equal(code.includes('drg-guest-topbar'), false, 'no topbar takeover CSS is injected')
+      assert.equal(code.includes('drg-header-band'), false, 'no header/tabs geometry rewrite is injected')
+      assert.equal(code.includes('data-drg-tabs-hidden'), false, 'no tabs are hidden')
+      assert.equal(/position:fixed!important/.test(code), false, 'the guest topbar is never rewritten')
+      assert.equal(code.includes('overflow:visible!important'), false, 'the guest scroll containers are untouched')
+    }
   } finally {
     await local.carrier.close()
   }
@@ -3127,6 +3306,14 @@ test('a carrier load guard does not fire for a 15s slow document before the 25s 
   guard.arm()
   advance(timeout + 5000)
   assert.deepEqual(fired, [timeout])
+})
+
+test('the caption menubar inset accepts unitless computed values', () => {
+  const { captionMenuStart } = plugin.__test
+  assert.equal(captionMenuStart(true, '84px'), '84px')
+  assert.equal(captionMenuStart(true, '84'), '84px')
+  assert.equal(captionMenuStart(true, 'not-a-length'), '84px')
+  assert.equal(captionMenuStart(false, ''), '48px')
 })
 
 test('a carrier failure layer is an alert with a way back to the local page', () => {

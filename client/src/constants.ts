@@ -21,8 +21,21 @@ function streamRetryDelay(attempt: number): number {
 const DESKTOP_BRIDGE_VERSION = 1
 const OVERLAY_ROOT_ID = 'dsh-remote-go-overlay'
 const CAPTION_FALLBACK_HEIGHT = 40
-/** Read on the local page only: the host reserves a caption band when its root carries this marker. */
 const CAPTION_MARKER = 'data-windows-titlebar'
+const CAPTION_LIVE_CLASS = 'drg-caption-live'
+/** Fallback for the caption band's control strip, used only when the guest cannot report DSH's own value. */
+// The toggle sits at 12px, a collapsed rail's new-session control at 48px (both DSH's), 28px wide, plus 8px of air.
+const CAPTION_CONTROLS_END = 84
+const CAPTION_GRIP_LEFT = CAPTION_CONTROLS_END
+/** Where DSH mounts the Windows caption menubar: a fixed host reads `--dsh-windows-menu-start`. */
+// The sidebar's collapse rule raises it, and the guest resolves it here, so these two numbers are only the fallback.
+const CAPTION_MENU_VAR = '--dsh-windows-menu-start'
+const CAPTION_MENU_START = 48
+const CAPTION_MENU_START_COLLAPSED = CAPTION_CONTROLS_END
+/** A caption band is tens of pixels tall; an inset past this is not a number worth copying. */
+const CAPTION_MENU_MAX = 200
+/** A guest reports its rail state through the same queue its row clicks use (mountSidebarMirror). */
+const CAPTION_SIDEBAR_INTENT = 'caption-sidebar'
 /** Only loopback URLs may ever be handed to the desktop guest. */
 // The prefix is the outer shape check; `isValidLoopbackUrl` still verifies the parsed origin.
 const LOOPBACK_PREFIX = 'http://127.0.0.1:'

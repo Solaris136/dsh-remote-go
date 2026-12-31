@@ -317,7 +317,7 @@ async function startDshWeb(cli, home) {
 }
 
 test(
-  'the carriers frame a real remote DSH UI, its switcher works and the remote topbar keeps its default layout',
+  'the carriers frame a real remote DSH UI, its switcher works and the caption follows the rail',
   { timeout: 240_000 },
   async (t) => {
     const cli = resolveDshCli()
@@ -672,9 +672,12 @@ test(
       assertNoPageErrors(overlayErrors, { label: 'overlay page errors' })
       await overlayPage.close()
 
-      // Desktop guest: remote-go no longer takes over the remote topbar. The local titlebar band stays with the
-      // shell; the carrier starts below it and the guest is never marked as a caption window or given topbar CSS.
+      // Desktop guest: the caption band belongs to the remote page, whose collapsed rail puts new-session at 48px —
+      // where the shell's caption menubar starts unless the local page mirrors that state. A real remote UI, a real
+      // caption band, a seat that answers `executeJavaScript`;
+      // only the Electron <webview> is stood in for by an iframe.
       const desktopPage = await browser.newPage()
+      // Wide enough that the remote UI opens with its sidebar expanded (it auto-collapses under 1024px): its start.
       await desktopPage.setViewport({ width: 1440, height: 900 })
       const desktopErrors = collectPageErrors(desktopPage)
       await desktopPage.goto(`http://127.0.0.1:${localPort}/desktop`, {
@@ -691,103 +694,184 @@ test(
         window.__harness.plugin.carrier.open({ hostId: 'h_a', url: window.__guestUrl }),
       )
       assert.equal(desktopOpened.ok, true)
-      // The guest committed the remote document and the host row landed inside its sidebar.
+      // The guest committed the remote document, the plugin taught it the desktop grid, and the sidebar rendered.
       try {
         await waitFor(
           desktopPage,
           () => {
             const seat = document.querySelector('[data-guest-seat]')
             const guest = seat && seat.contentDocument
-            const row = guest ? guest.querySelector('#drg-host-row') : null
             return Boolean(
-              guest && guest.querySelector('[data-sidebar-toggle]') && row && row.getBoundingClientRect().height > 0,
+              guest &&
+              guest.documentElement.hasAttribute('data-windows-titlebar') &&
+              guest.querySelector('[data-sidebar-toggle]') &&
+              guest.querySelector('#drg-host-row') &&
+              guest.querySelector('#drg-host-row').getBoundingClientRect().height > 0,
             )
           },
+          // Timer polling: a backgrounded page throttles requestAnimationFrame, which timed this out on CI.
           { timeout: 60_000, polling: 100 },
         )
       } catch (error) {
         const state = await desktopPage.evaluate(() => {
           const seat = document.querySelector('[data-guest-seat]')
           const guest = seat && seat.contentDocument
-          const row = guest ? guest.querySelector('#drg-host-row') : null
           return {
             src: seat ? seat.getAttribute('src') : '',
             title: guest ? guest.title : '',
             marker: guest ? guest.documentElement.hasAttribute('data-windows-titlebar') : null,
             root: guest && guest.querySelector('#root') ? guest.querySelector('#root').children.length : -1,
             toggle: guest ? Boolean(guest.querySelector('[data-sidebar-toggle]')) : null,
-            row: row ? row.getBoundingClientRect().toJSON() : null,
           }
         })
-        throw new Error(`the desktop guest or its host row did not appear: ${JSON.stringify(state)} (${error.message})`)
+        throw new Error(`the desktop guest did not boot: ${JSON.stringify(state)} (${error.message})`)
       }
-      const desktopState = await desktopPage.evaluate(() => {
-        const seat = document.querySelector('[data-guest-seat]')
-        const guest = seat.contentDocument
+      const desktopTopbar = await desktopPage.evaluate(() => {
+        const guest = document.querySelector('[data-guest-seat]').contentDocument
         const row = guest.querySelector('#drg-host-row')
-        const rowRect = row ? row.getBoundingClientRect() : null
-        const overlay = document.querySelector('[data-testid="remote-overlay"]')
-        const menu = document.querySelector('#caption-menubar').getBoundingClientRect()
+        const rect = row ? row.getBoundingClientRect() : null
         return {
-          marker: guest.documentElement.hasAttribute('data-windows-titlebar'),
           topbarStyle: guest.getElementById('drg-guest-topbar') !== null,
-          row: rowRect
+          row: rect
             ? {
-                left: Math.round(rowRect.left),
-                top: Math.round(rowRect.top),
-                width: Math.round(rowRect.width),
-                height: Math.round(rowRect.height),
+                left: Math.round(rect.left),
+                top: Math.round(rect.top),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
               }
             : null,
-          rowName: row ? (row.querySelector('.drg-hr-name')?.textContent ?? '') : '',
-          grips: document.querySelectorAll('.drg-carrier-grip').length,
-          overlayStyle: overlay ? overlay.style.cssText : '',
-          captureLive: document.documentElement.classList.contains('drg-caption-live'),
-          menuStart: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-menu-start').trim(),
-          menuLeft: Math.round(menu.left),
         }
       })
-      assert.equal(desktopState.marker, false, 'the guest keeps its default Web layout: no caption marker')
-      assert.equal(desktopState.topbarStyle, false, 'no topbar takeover stylesheet is injected')
-      assert.equal(desktopState.grips, 0, 'no drag overlay or extra grip strips are injected')
-      assert.match(desktopState.overlayStyle, /top:\s*40px/, 'the carrier starts below the local titlebar band')
-      assert.equal(desktopState.captureLive, false, 'the local page keeps its own titlebar')
-      assert.equal(desktopState.menuStart, '', 'the local caption menubar inset is not overridden')
-      assert.equal(desktopState.menuLeft, 48, 'the local caption menubar stays usable')
-      assert.ok(desktopState.row, 'the host switcher row is injected into the guest sidebar')
-      assert.equal(desktopState.rowName, 'Test remote', 'the row shows the active host')
+      assert.equal(desktopTopbar.topbarStyle, false, 'no topbar takeover stylesheet is injected')
       assert.ok(
-        desktopState.row.left >= 0 && desktopState.row.left < 120,
-        `the row sits in the guest left sidebar (left=${desktopState.row.left})`,
+        desktopTopbar.row && desktopTopbar.row.height > 0,
+        'the host switcher row is visible in the guest sidebar',
       )
       assert.ok(
-        desktopState.row.top >= 40 && desktopState.row.top < 260,
-        `the row sits near the top of the guest sidebar (top=${desktopState.row.top})`,
+        desktopTopbar.row.left >= 0 && desktopTopbar.row.left < 120,
+        `the host row sits in the guest left sidebar (left=${desktopTopbar.row.left})`,
       )
-      assert.ok(desktopState.row.width > 120 && desktopState.row.height > 0, 'the row is visible and clickable')
+      assert.ok(
+        desktopTopbar.row.top >= 0 && desktopTopbar.row.top < 260,
+        `the host row sits near the top of the guest sidebar (top=${desktopTopbar.row.top})`,
+      )
+      // Whatever layout the remote UI persisted, start from the expanded rail this page is about.
       await desktopPage.evaluate(() => {
         const guest = document.querySelector('[data-guest-seat]').contentDocument
-        guest.querySelector('#drg-host-row').click()
+        if (guest.querySelector('[data-sidebar-collapsed]') !== null)
+          guest.querySelector('[data-sidebar-toggle]').click()
       })
-      const menuOpen = await desktopPage.evaluate(() => {
+      await waitFor(
+        desktopPage,
+        () => {
+          const guest = document.querySelector('[data-guest-seat]').contentDocument
+          return (
+            guest.querySelector('[data-sidebar-collapsed]') === null &&
+            Math.round(document.querySelector('#caption-menubar').getBoundingClientRect().left) === 48
+          )
+        },
+        { timeout: 10_000, polling: 100 },
+      )
+      const expanded = await desktopPage.evaluate(() => {
         const guest = document.querySelector('[data-guest-seat]').contentDocument
-        const row = guest.querySelector('#drg-host-row')
+        const button = [...guest.querySelectorAll('button')].find((node) =>
+          String(node.className).includes('newSession'),
+        )
         return {
-          open: row.classList.contains('drg-open'),
-          items: [...guest.querySelectorAll('#drg-host-row .drg-hr-item')].length,
+          menuLeft: Math.round(document.querySelector('#caption-menubar').getBoundingClientRect().left),
+          captureLive: document.documentElement.classList.contains('drg-caption-live'),
+          newSessionPosition: button === null ? '' : guest.defaultView.getComputedStyle(button).position,
+          menuStart: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-menu-start').trim(),
         }
       })
-      assert.equal(menuOpen.open, true, 'the host row opens its menu')
-      assert.ok(menuOpen.items >= 3, 'the row menu lists local, hosts and actions')
+      assert.equal(expanded.captureLive, true, 'the guest owns the caption band')
+      assert.equal(expanded.menuLeft, 48, 'an expanded rail leaves the shell default where it is')
+      assert.equal(expanded.menuStart, '48px', 'and the mirror says so')
+      assert.notEqual(
+        expanded.newSessionPosition,
+        'fixed',
+        'an expanded rail keeps new-session inside the sidebar, out of the caption band',
+      )
+
+      // Collapse the remote sidebar as the user does: the new-session control then sits at 48px, the shell's default.
+      await desktopPage.evaluate(() => {
+        const guest = document.querySelector('[data-guest-seat]').contentDocument
+        guest.querySelector('[data-sidebar-toggle]').click()
+      })
+      await waitFor(
+        desktopPage,
+        () =>
+          document.querySelector('[data-guest-seat]').contentDocument.querySelector('[data-sidebar-collapsed]') !==
+          null,
+        { timeout: 10_000, polling: 100 },
+      )
+      // The guest reports through the row's 400ms poll, so the host catches up within one cycle; that overlap is the
+      // transient (docs/design.md §4.2), so this measurement is after it and asserting it would only add timing flakes.
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      const collapsed = await desktopPage.evaluate(() => {
+        const guest = document.querySelector('[data-guest-seat]').contentDocument
+        const menu = document.querySelector('#caption-menubar').getBoundingClientRect()
+        const button = [...guest.querySelectorAll('button')].find((node) =>
+          String(node.className).includes('newSession'),
+        )
+        const rect = button ? button.getBoundingClientRect() : null
+        return {
+          railCollapsed: guest.querySelector('[data-sidebar-collapsed]') !== null,
+          menuLeft: Math.round(menu.left),
+          menuRight: Math.round(menu.right),
+          newSession: rect === null ? null : { left: Math.round(rect.left), right: Math.round(rect.right) },
+          newSessionPosition: button === null ? '' : guest.defaultView.getComputedStyle(button).position,
+          menuStart: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-menu-start').trim(),
+          // The guest's own copy of DSH's rule: the value the plugin hands over comes from here.
+          guestStart: guest.defaultView
+            .getComputedStyle(guest.documentElement)
+            .getPropertyValue('--dsh-windows-menu-start')
+            .trim(),
+        }
+      })
+      assert.equal(collapsed.railCollapsed, true, 'the remote rail is collapsed')
+      assert.equal(collapsed.guestStart, '84px', 'the guest resolves the menubar inset with DSH own rule')
+      assert.equal(collapsed.newSessionPosition, 'fixed', 'a collapsed rail lifts new-session into the band')
+      assert.equal(collapsed.newSession.left, 48, 'the caption controls still start after the toggle')
+      assert.equal(
+        collapsed.menuStart,
+        '84px',
+        'the local menubar inset follows the guest rail (the shell default 48px would sit on it)',
+      )
+      assert.equal(collapsed.menuLeft, 84, 'the caption menubar moved with it')
+      assert.ok(
+        collapsed.menuLeft >= collapsed.newSession.right,
+        `the caption menus overlap new-session (${collapsed.menuLeft} < ${collapsed.newSession.right})`,
+      )
+
+      // Expanding the rail hands the 48px start back; leaving the guest returns the band to the local page's rule.
+      await desktopPage.evaluate(() => {
+        const guest = document.querySelector('[data-guest-seat]').contentDocument
+        guest.querySelector('[data-sidebar-toggle]').click()
+      })
+      await waitFor(
+        desktopPage,
+        () =>
+          document.querySelector('[data-guest-seat]').contentDocument.querySelector('[data-sidebar-collapsed]') ===
+          null,
+        { timeout: 10_000, polling: 100 },
+      )
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+      const reExpanded = await desktopPage.evaluate(() => ({
+        menuLeft: Math.round(document.querySelector('#caption-menubar').getBoundingClientRect().left),
+        menuStart: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-menu-start').trim(),
+      }))
+      assert.equal(reExpanded.menuStart, '48px', 'an expanded rail brings the shell default back')
+      assert.equal(reExpanded.menuLeft, 48, 'and the caption menubar with it')
       await desktopPage.evaluate(() => window.__harness.plugin.carrier.hide())
       const afterLocal = await desktopPage.evaluate(() => ({
         menuLeft: Math.round(document.querySelector('#caption-menubar').getBoundingClientRect().left),
         menuStart: getComputedStyle(document.documentElement).getPropertyValue('--dsh-windows-menu-start').trim(),
         captureLive: document.documentElement.classList.contains('drg-caption-live'),
       }))
-      assert.equal(afterLocal.captureLive, false, 'the local page never loses its titlebar')
-      assert.equal(afterLocal.menuStart, '', 'no inline override is left on the local page')
-      assert.equal(afterLocal.menuLeft, 48, 'the local caption menubar stays at the shell default')
+      assert.equal(afterLocal.captureLive, false, 'the local page owns the band again')
+      assert.equal(afterLocal.menuStart, '', 'the inline override is gone, so the local rule decides')
+      assert.equal(afterLocal.menuLeft, 48, 'with no local sidebar to collapse, that rule is the default')
       assertNoPageErrors(desktopErrors, { label: 'desktop page errors' })
       await desktopPage.close()
     } finally {

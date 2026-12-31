@@ -22,6 +22,8 @@ declare global {
     __drgBridgeSink: (intent: unknown) => IntentReceipt | boolean | undefined
     /** Guest-only: the queue the injected row, tools and capability bridge push intents into. */
     __drgBridgeQueue?: unknown[]
+    /** Guest-only: `mountSidebarMirror`'s own idempotence flag. */
+    __drgSidebarMirror?: boolean
     /** Guest-only: session title backfill state (recovered titles, requested ids, observer). */
     __drgSessionTitles?: {
       titles: Record<string, string>
@@ -46,7 +48,7 @@ declare global {
     __drgHostRowStyle?: HTMLElement | null
     /** Guest-only: the host id whose `drg:<id>:` key space the storage partition owns. */
     __drgStoragePartition?: string
-    /** A global the injected guest scripts read off the guest's own `window`. */
+    /** A global the injected caption script reads off the guest's own `window`. */
     MutationObserver: typeof MutationObserver
     /** Guest-only: replaced by the capability bridge; optional so a frozen page keeps its own. */
     Notification?: unknown

@@ -56,9 +56,10 @@
 **桌面端（Chromium guest）**：
 
 1. 用 `GET /hosts/:id/open` 取一次性 token 的本地回环 URL 并校验 `http://127.0.0.1:` 前缀；URL 与主机绑定，只会交给它自己的窗口。
-2. 经桌面桥 `window.dshDesktop.browser.acquire` 取 guest lease，创建 Chromium guest（`<webview>`）。**不接管远端顶栏**：不向 guest 注入 `data-windows-titlebar` / `--dsh-windows-titlebar-height` / `data-fullscreen`，不注入改写 header、视图标签或顶栏工具区的样式，也不放置拖拽覆盖层或 `drg-caption-live`。guest 按远端 DSH 自己的默认布局渲染（Web 构建的顶栏、页签、工具栏与插件详情右栏滚动都保持原样）。
-3. 桌面 carrier 从**本地页面自己的标题栏带下方**开始：`top` 取本地 `<html data-windows-titlebar>` 上的 `--dsh-windows-titlebar-height`（读不到用 40px；本地页面没有该标记时沿用 40px 回退），本地页面全屏（`data-fullscreen`）时为 0。宿主标题栏的「应用/编辑」菜单、拖拽区与窗口按钮都留在本地页面，`data-fullscreen` 变化时同步更新池中桌面 carrier 的 `top`。
-4. guest 每次 `did-stop-loading` 后注入主机条脚本（以及下载能力桥、焦点/音频门控）；列表与状态经 `update(<payload>)` 推送，点击经 `window.__drgBridgeQueue` 队列轮询取回（一次 `executeJavaScript` 原子取走并清空，读取与清空分开会让落在中间的 intent 被吞掉）。主机条由 `findSlot` 定位到 guest 左侧栏顶部（优先 `[data-window-drag]` 品牌行，回退到左侧高列），不依赖任何顶栏标记；旧的 `caption-sidebar` 上报会被轮询忽略，绝不当作切换点击。
+2. 经桌面桥 `window.dshDesktop.browser.acquire` 取 guest lease，创建 Chromium guest（`<webview>`）**铺满整个窗口**。guest 是 Web 构建、没有 preload，每次加载后都要注入桌面窗口标记（`<html data-windows-titlebar>` + `--dsh-windows-titlebar-height`，高度读本地页面；全屏标记 `data-fullscreen`）：页面自己让出标题栏那一条，两边才是**同一套栅格**（侧边栏行高、入口页留白、居中浮层与 `position:fixed` 元素对齐；不注入时差 10–40px）。注入失败或窗口本没有这条带（macOS、Web 构建）时退回「guest 整体下移一条」——**任何时候都只有一条标题栏**。除这一默认机制外不注入任何改写远端 header、视图标签或顶栏工具区的样式（PR 分支的 `#drg-guest-topbar` 与拖拽 gap 扫描已撤销），远端页按 DSH 自己的默认布局渲染，插件详情右栏保持自身滚动。
+3. guest 盖住标题栏那一条后，拖拽与本地菜单要补回来：carrier 在标题栏区域放一条 `-webkit-app-region: drag` 拖拽条（guest 自己固定控件只占左侧 84px），并在 `<html>` 上加 `drg-caption-live` 把宿主标题栏菜单抬到 guest 之上；回本地页时一起撤掉。
+4. 标题栏菜单的位置由**当前画这条带的那一页**决定：壳的 preload 把「应用 / 编辑」挂在 `left: var(--dsh-windows-menu-start, 48px)`，DSH 自己的规则只在侧边栏折叠时把它抬到 84px。远端 rail 收起后，它自己的「新建会话」也固定在带上 48px（和本地一样），所以本地页必须跟着远端 rail 的状态走：guest 经同一条队列上报 `[data-sidebar-collapsed]` 与它自己解析出的 `--dsh-windows-menu-start`（装载时一次、之后每次变化一次），宿主把那个值（收起 84px / 展开 48px）写成 `<html>` 内联变量盖过 DSH 的规则，回本地页时删掉，规则重新归本地页。值是**读** guest 的解析结果而不是复刻数字，DSH 改数值时插件自动跟随；读不到（没有 `getComputedStyle`、取值为空或不像 inset）时退回本机常量 48 / 84px。否则收起后「新建会话」正好压在 48px 起的「应用」上（#63）。
+5. guest 每次 `did-stop-loading` 后，先补标题栏标记，再问一次 rail 状态、注入同一条主机条脚本；列表与状态经 `update(<payload>)` 推送，点击经 `window.__drgBridgeQueue` 队列轮询取回（一次 `executeJavaScript` 原子取走并清空，读取与清空分开会让落在中间的 intent 被吞掉）。顺序不能反（主机条按桌面栅格量到的品牌行定位）。主机条由 `findSlot` 定位到 guest 左侧栏顶部（优先 `[data-window-drag]` 品牌行，回退到左侧高列）。
 
 
 **浏览器端（同源 frame + 反向代理）**：浏览器没有 guest 能力，直接内嵌回环地址又会变成跨源页面（本地 cookie
