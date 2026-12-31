@@ -467,6 +467,7 @@ function guestScripts(view, reply = () => 'ok') {
 function menuStartOf(doc) {
   return doc.documentElement.style.getPropertyValue('--dsh-windows-menu-start')
 }
+
 /** A local page with the switcher row installed; `faceOf` applies the plugin when a test needs its intents. */
 function localPage(options = {}) {
   const dom = fakeDom(options)
@@ -1907,6 +1908,31 @@ test('the browser carrier leaves the caption menubar to the local page', async (
   local.carrier.hide()
   assert.equal(menuStartOf(doc), '')
   await local.carrier.close()
+})
+
+test('the desktop caption uses the native DSH layout and never injects our topbar takeover CSS', async () => {
+  const { doc, local } = takeoverPage({ caption: '40px' })
+  try {
+    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
+    const view = carrierView(carrierRoot(doc))
+    const calls = guestScripts(view, (code) => (code.includes('function mountHostRow') ? 'installed' : 'ok'))
+    fire(view, 'dom-ready')
+    await settle()
+    fire(view, 'did-stop-loading')
+    await settle()
+    assert.equal(ranScript(calls, 'function mountHostRow'), true, 'the host switcher row is still injected')
+    assert.equal(ranScript(calls, '#drg-host-row{'), true, 'the host switcher row keeps its own style')
+    assert.equal(ranScript(calls, 'mountSidebarMirror'), true, 'the default rail mirror is installed')
+    for (const code of calls) {
+      assert.equal(code.includes('drg-guest-topbar'), false, 'no topbar takeover CSS is injected')
+      assert.equal(code.includes('drg-header-band'), false, 'no header/tabs geometry rewrite is injected')
+      assert.equal(code.includes('data-drg-tabs-hidden'), false, 'no tabs are hidden')
+      assert.equal(/position:fixed!important/.test(code), false, 'the guest topbar is never rewritten')
+      assert.equal(code.includes('overflow:visible!important'), false, 'the guest scroll containers are untouched')
+    }
+  } finally {
+    await local.carrier.close()
+  }
 })
 
 test('a carrier is revealed only after its guest has painted', async () => {
@@ -3919,48 +3945,48 @@ test('desktop guest hydration restores width, sort and session after a partition
   assert.deepEqual(JSON.parse(JSON.stringify(T.uiStateEntriesOf({ ...snapshot, token: 'bad' }))), snapshot)
 })
 
-test('the desktop caption lifts the conversation header into the top band without clipping it', async () => {
-  const { doc, local } = takeoverPage({ caption: '40px' })
-  try {
-    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
-    const view = carrierView(carrierRoot(doc))
-    const calls = guestScripts(view, () => 'ok')
-    fire(view, 'dom-ready')
-    await settle()
-    const topbar = calls.find((code) => code.includes('drg-guest-topbar'))
-    assert.ok(topbar, 'the guest layout script must be injected')
-    for (const rule of [
-      'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:calc(-1 * var(--drg-header-band-height, var(--dsh-windows-titlebar-height)))!important;',
-      'height:var(--drg-header-band-height, var(--dsh-windows-titlebar-height))!important;',
-      'position:relative!important;z-index:2!important;',
-      'padding:0 var(--drg-header-pad-right, var(--drg-header-band-right, 148px)) 0 20px!important;',
-      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,148px)!important;',
-      ':is(:not([data-dsh-header-band]),[data-dsh-header-band~=tabs]) [data-dsh-view-tabs]{',
-      'header[data-window-drag]:has([data-conversation-header-leading])[data-dsh-header-band]:not([data-dsh-header-band~=tabs]) [data-dsh-view-tabs],',
-      'data-drg-tabs-hidden] header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs]{display:none!important;}',
-      'right:var(--drg-header-band-right,148px)!important;',
-      'gap:6px!important;',
-      '[data-dsh-view-tabs]{',
-      'header[data-dsh-header-visibility=',
-      '[data-dsh-view-tabs] *{',
-      'pointer-events:none!important;',
-      '_titleRow',
-      'flex:0 0 auto!important;width:auto!important;',
-      '[class*=',
-      '_centerCol',
-      'overflow:visible!important;',
-      'div:has(header[data-window-drag]){overflow:visible!important;}',
-    ]) {
-      assert.ok(topbar.includes(rule), 'missing topbar rule: ' + rule)
-    }
-    assert.ok(
-      topbar.includes('root.toggleAttribute("data-fullscreen",false)'),
-      'fullscreen toggles the guest layout marker',
-    )
-  } finally {
-    await local.carrier.close()
+test('desktop guest hydration survives pagehide rewrites and is not re-applied over post-reload boot writes', () => {
+  const T = plugin.__test
+  const snapshot = {
+    'dsh.workspace.view.v5': '{"groupBy":"flat","orderBy":"updated","archivedFilter":"default"}',
+    'dsh-claude-style.workspaceGroupBy': 'workspace-tree',
+    'dsh-claude-group-before-date-view': 'workspace-tree',
+    'dsh.layout.widths': '{"sidebar":428,"rightbar":610}',
   }
+  const restore = T.desktopUiStateRestoreScript(snapshot)
+  // One Electron guest partition and its tab session persist across the hydration reload.
+  const disk = fakeStorage()
+  const session = fakeStorage()
+  const listeners: Record<string, Array<() => void>> = {}
+  const makeWindow = () => ({
+    localStorage: disk,
+    sessionStorage: session,
+    addEventListener(type: string, listener: () => void) {
+      ;(listeners[type] ||= []).push(listener)
+    },
+  })
+  disk.setItem('dsh.workspace.view.v5', '{"groupBy":"workspace","orderBy":"updated"}')
+  disk.setItem('dsh-claude-group-before-date-view', 'workspace')
+  assert.equal(vm.runInNewContext(restore, { window: makeWindow() }), true)
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), snapshot['dsh.workspace.view.v5'])
+  // The old document's pagehide handler (DSH stores, dsh-claude-style release) writes its stale in-memory
+  // defaults back while the reload unloads it. The hydration guard must re-apply the snapshot last.
+  disk.setItem('dsh.workspace.view.v5', '{"groupBy":"workspace","orderBy":"updated"}')
+  disk.removeItem('dsh-claude-group-before-date-view')
+  for (const listener of listeners.pagehide || []) listener()
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), snapshot['dsh.workspace.view.v5'])
+  assert.equal(disk.getItem('dsh-claude-style.workspaceGroupBy'), 'workspace-tree')
+  assert.equal(disk.getItem('dsh-claude-group-before-date-view'), 'workspace-tree')
+  // The reloaded document boots from the restored snapshot; dsh-claude-style heals the grouping while booting.
+  assert.equal(vm.runInNewContext(restore, { window: makeWindow() }), false)
+  disk.setItem('dsh.workspace.view.v5', '{"groupBy":"workspace-tree","orderBy":"updated"}')
+  // The parent's second hydrate (dom-ready after the reload) must leave those boot writes alone.
+  assert.equal(vm.runInNewContext(restore, { window: makeWindow() }), false)
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), '{"groupBy":"workspace-tree","orderBy":"updated"}')
+  // A different snapshot (newer host state) is still applied in the same session.
+  const newer = T.desktopUiStateRestoreScript({ 'dsh.workspace.view.v5': '{"groupBy":"flat"}' })
+  assert.equal(vm.runInNewContext(newer, { window: makeWindow() }), true)
+  assert.equal(disk.getItem('dsh.workspace.view.v5'), '{"groupBy":"flat"}')
 })
 
 test('host shortcuts captured by the shell are forwarded to the active remote guest', async () => {
@@ -4618,239 +4644,6 @@ test('window blur and visibility hidden let the shown framed guest sound; refocu
   }
 })
 
-test('the guest mirror reports header geometry and the native grips only cover guest-free gaps', async () => {
-  const local = loadClientPlugin({ document: fakeDocument() })
-  const script = local.carrier.sidebarMirror()
-  const observed = []
-  let resizeCallback = null
-  class FakeResizeObserver {
-    constructor(callback) {
-      resizeCallback = callback
-    }
-    observe(node) {
-      observed.push(node)
-    }
-    disconnect() {}
-  }
-  class FakeObserver {
-    constructor(callback) {
-      this.callback = callback
-    }
-    observe() {}
-    disconnect() {}
-  }
-  let headerLeft = 296
-  const header = {
-    getBoundingClientRect: () => ({
-      left: headerLeft,
-      top: 0,
-      right: headerLeft + 1000,
-      bottom: 40,
-      width: 1000,
-      height: 40,
-    }),
-  }
-  const blocked = {
-    closest: (selector) => (selector.includes('button') ? blocked : null),
-  }
-  const cssVars: Record<string, string> = {}
-  const documentElement = {
-    getAttribute: () => 'false',
-    style: {
-      setProperty: (name: string, value: string) => {
-        cssVars[name] = value
-      },
-    },
-  }
-  const tabs = {
-    getBoundingClientRect: () => ({ left: 800, right: 1100, top: 3, bottom: 29, width: 300, height: 26 }),
-  }
-  const utilities = {
-    getBoundingClientRect: () => ({ left: 1140, right: 1292, top: 6, bottom: 34, width: 152, height: 28 }),
-    querySelectorAll: () => [],
-  }
-  const guestWindow = {
-    document: {
-      documentElement,
-      querySelector: (selector) => {
-        if (selector === 'header[data-window-drag]') return header
-        if (selector.includes('_headerUtilities')) return utilities
-        return null
-      },
-      querySelectorAll: (selector) => (selector.includes('[data-dsh-view-tabs]') ? [tabs] : []),
-      elementFromPoint: (x) => (x >= 400 && x < 600 ? blocked : null),
-    },
-    innerWidth: 1440,
-    MutationObserver: FakeObserver,
-    ResizeObserver: FakeResizeObserver,
-    addEventListener() {},
-    getComputedStyle: () => ({
-      zoom: 1.1,
-      gap: '6px',
-      getPropertyValue: (name) => {
-        if (name === '--dsh-windows-titlebar-height') return '40px'
-        if (name === '--dsh-windows-menu-start') return '48px'
-        return ''
-      },
-    }),
-  }
-  const installed = new Function('window', 'return ' + script)(guestWindow)
-  assert.equal(installed.collapsed, false)
-  assert.equal(installed.start, '48px')
-  assert.equal(installed.headerLeft, 296, 'the header left edge is measured, not hard-coded')
-  assert.deepEqual(installed.dragGaps, [
-    { left: 84, right: 400 },
-    { left: 600, right: 800 },
-    { left: 1100, right: 1292 },
-  ])
-  assert.equal(
-    cssVars['--drg-view-tabs-right'],
-    '316px',
-    'the tabs reserve 28+2+gap for the sidebar toggle (2px margin included) with a 1.1 zoomed guest body',
-  )
-  assert.equal(cssVars['--drg-header-band-height'], '36.36px', 'band height is the measured titlebar height / zoom')
-  assert.equal(cssVars['--drg-header-band-right'], '134.55px', 'controls + 8 visual inset divided by zoom = 148px')
-  assert.equal(parseFloat(cssVars['--drg-view-tabs-right']) * 1.1, 347.6, 'visual tabs inset keeps the 8px gap')
-  assert.deepEqual(guestWindow.__drgBridgeQueue, [
-    {
-      action: 'caption-sidebar',
-      collapsed: false,
-      start: '48px',
-      viewportWidth: 1440,
-      headerLeft: 296,
-      dragGaps: [
-        { left: 84, right: 400 },
-        { left: 600, right: 800 },
-        { left: 1100, right: 1292 },
-      ],
-    },
-  ])
-  assert.equal(observed.length, 2, 'both the document and the header are observed for layout changes')
-  assert.equal(typeof resizeCallback, 'function')
-  headerLeft = 320
-  resizeCallback()
-  assert.equal(guestWindow.__drgBridgeQueue.at(-1).headerLeft, 320, 'layout movement reports fresh geometry')
-})
-
-test('the desktop carrier lays native drag strips over reported gaps and stops before the header', async () => {
-  const { doc, local } = takeoverPage({ caption: '40px' })
-  const takeScript = local.carrier.intentsScript()
-  try {
-    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
-    const root = carrierRoot(doc)
-    const view = carrierView(root)
-    guestScripts(view, (code) => {
-      if (code.includes('mountSidebarMirror')) {
-        return {
-          collapsed: false,
-          start: '48px',
-          headerLeft: 296,
-          dragGaps: [
-            { left: 84, right: 296 },
-            { left: 500, right: 700 },
-          ],
-        }
-      }
-      if (code.includes('mountHostRow')) return 'installed'
-      if (code === takeScript) return []
-      return 'ok'
-    })
-    fire(view, 'dom-ready')
-    fire(view, 'did-stop-loading')
-    await settle(60)
-    const grips = root.children.filter((node) => node.className === 'drg-carrier-grip')
-    assert.equal(grips.length, 2, 'one base strip plus one extra for the second gap')
-    assert.equal(grips[0].style.left, '84px')
-    assert.equal(grips[0].style.width, '212px')
-    assert.equal(grips[0].style.height, '40px')
-    assert.equal(grips[0].attributes['data-drg-grip-extra'], undefined)
-    assert.equal(grips[1].attributes['data-drg-grip-extra'], '')
-    assert.equal(grips[1].attributes['data-testid'], undefined, 'extra strips are not the tested base grip')
-    assert.equal(grips[1].style.left, '500px')
-    assert.equal(grips[1].style.width, '200px')
-    assert.match(grips[1].style.cssText, /app-region:drag/)
-    assert.equal(grips[1].style.height, '40px')
-  } finally {
-    await local.carrier.close()
-  }
-})
-
-test('native drag strips scale guest-reported geometry into host CSS pixels', async () => {
-  const { doc, local } = takeoverPage({ caption: '40px' })
-  const takeScript = local.carrier.intentsScript()
-  try {
-    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
-    const root = carrierRoot(doc)
-    const view = carrierView(root)
-    // A zoomed host shell reports a physically wider bounding rect, but its CSS layout width matches the guest's
-    // innerWidth (both are in CSS pixels before zoom); using the bounding rect would scale the strips twice.
-    view.clientWidth = 1000
-    view.getBoundingClientRect = () => ({
-      x: 0,
-      y: 0,
-      width: 1100,
-      height: 44,
-      top: 0,
-      right: 1100,
-      bottom: 44,
-      left: 0,
-    })
-    guestScripts(view, (code) => {
-      if (code.includes('mountSidebarMirror')) {
-        return {
-          collapsed: false,
-          start: '48px',
-          viewportWidth: 1000,
-          headerLeft: 296,
-          dragGaps: [
-            { left: 84, right: 296 },
-            { left: 500, right: 700 },
-          ],
-        }
-      }
-      if (code.includes('mountHostRow')) return 'installed'
-      if (code === takeScript) return []
-      return 'ok'
-    })
-    fire(view, 'dom-ready')
-    fire(view, 'did-stop-loading')
-    await settle(60)
-    const grips = root.children.filter((node) => node.className === 'drg-carrier-grip')
-    assert.equal(grips.length, 2)
-    assert.equal(grips[0].style.left, '84px')
-    assert.equal(grips[0].style.width, '212px')
-    assert.equal(grips[1].style.left, '500px')
-    assert.equal(grips[1].style.width, '200px')
-  } finally {
-    await local.carrier.close()
-  }
-})
-
-test('without gap reports the desktop grip falls back to the sidebar band before the known header', async () => {
-  const { doc, local } = takeoverPage({ caption: '40px' })
-  const takeScript = local.carrier.intentsScript()
-  try {
-    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
-    const root = carrierRoot(doc)
-    const view = carrierView(root)
-    guestScripts(view, (code) => {
-      if (code.includes('mountSidebarMirror')) return { collapsed: false, start: '48px', headerLeft: 296 }
-      if (code.includes('mountHostRow')) return 'installed'
-      if (code === takeScript) return []
-      return 'ok'
-    })
-    fire(view, 'dom-ready')
-    fire(view, 'did-stop-loading')
-    await settle(60)
-    const grip = root.children.find((node) => node.className === 'drg-carrier-grip')
-    assert.equal(grip.style.left, '84px')
-    assert.equal(grip.style.width, '212px', 'the strip stops at the conversation header left edge')
-    assert.equal(grip.style.right, 'auto')
-  } finally {
-    await local.carrier.close()
-  }
-})
-
 test('the desktop shell routes web links refused as new windows to the Windows browser and ignores same-origin routes', async () => {
   const doc = fakeDocument({ captionHeight: '40px' })
   const opened = []
@@ -5055,257 +4848,6 @@ test('a Host without Windows notification support denies permission and never sh
   assert.equal(calls.at(-1).title, 'Ignored on unsupported host')
 })
 
-/** A minimal guest window for the sidebar mirror: WCO geometry, zoom, header parts and script-visible CSS vars. */
-function guestMirrorHarness(local, options = {}) {
-  const script = local.carrier.sidebarMirror()
-  const cssVars: Record<string, string> = {}
-  const attributes: Record<string, string> = {}
-  const probes: { x: number; y: number }[] = []
-  const state = options.state || {}
-  const documentElement = {
-    getAttribute: (name) => attributes[name] ?? null,
-    setAttribute: (name: string, value: string) => {
-      attributes[name] = value
-    },
-    removeAttribute: (name: string) => {
-      delete attributes[name]
-    },
-    style: {
-      setProperty: (name: string, value: string) => {
-        cssVars[name] = value
-      },
-    },
-  }
-  class FakeObserver {
-    observe() {}
-    disconnect() {}
-  }
-  const guestWindow = {
-    document: {
-      documentElement,
-      body: {},
-      querySelector: (selector) => {
-        if (selector === 'header[data-window-drag]') return state.header ?? null
-        if (selector.includes('_headerUtilities')) return state.utilities ?? null
-        if (selector === '.dsh-claude-rightbar-close') return state.closeButton ?? null
-        if (selector === '[data-dsh-view-tabs]') return state.tabs ?? null
-        return null
-      },
-      querySelectorAll: (selector) => (selector.includes('[data-dsh-view-tabs]') && state.tabs ? [state.tabs] : []),
-      elementFromPoint: (x, y) => {
-        probes.push({ x, y })
-        return state.at ? state.at(x, y) : null
-      },
-    },
-    innerWidth: options.width ?? 1440,
-    navigator: options.wco === undefined ? undefined : { windowControlsOverlay: options.wco },
-    MutationObserver: FakeObserver,
-    ResizeObserver: FakeObserver,
-    addEventListener() {},
-    getComputedStyle: () => ({
-      zoom: options.zoom ?? 1,
-      gap: options.gap ?? '6px',
-      getPropertyValue: (name) => (options.css || {})[name] || '',
-    }),
-  }
-  const installed = new Function('window', 'return ' + script)(guestWindow)
-  return { installed, cssVars, attributes, probes }
-}
-
-test('the guest mirror derives caption-band geometry from WCO and divides it by body zoom', () => {
-  const local = loadClientPlugin({ document: fakeDocument() })
-  const tabs = () => ({
-    getBoundingClientRect: () => ({ left: 1100, right: 1400, top: 3, bottom: 29, width: 300, height: 26 }),
-  })
-  const blocked = { closest: (selector) => (selector.includes('button') ? blocked : null) }
-  const at = (x) => (x >= 400 && x < 600 ? blocked : null)
-  // 1440 wide, no utilities, 140px controls: the actions/utilities inset is controls + 8 = 148.
-  const plain = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1,
-    wco: {
-      visible: true,
-      getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
-    },
-    state: { tabs: tabs(), at },
-  })
-  assert.equal(plain.cssVars['--drg-header-band-right'], '148px')
-  assert.equal(plain.cssVars['--drg-header-band-height'], '40px')
-  assert.equal(
-    plain.cssVars['--drg-view-tabs-right'],
-    '148px',
-    'without utilities the tabs baseline is controls + 8 (148), not 156 or 264',
-  )
-  assert.equal(plain.cssVars['--drg-header-pad-right'], '456px', 'the title row reserves the fixed tabs span')
-  assert.deepEqual(plain.installed.dragGaps, [
-    { left: 84, right: 400 },
-    { left: 600, right: 1100 },
-  ])
-  assert.ok(
-    plain.probes.length > 0 && plain.probes.every((probe) => probe.y === 20),
-    'drag probes use the measured 40px band midpoint',
-  )
-  // zoom=1.25: layout insets are divided by zoom, so the visual right inset stays 148 (not 185).
-  const zoomed = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1.25,
-    wco: {
-      visible: true,
-      getTitlebarAreaRect: () => ({ width: 1152, height: 44, right: 1300, left: 0, top: 0, bottom: 44 }),
-    },
-    state: { tabs: tabs(), at },
-  })
-  assert.equal(zoomed.cssVars['--drg-header-band-right'], '118.4px')
-  assert.equal(parseFloat(zoomed.cssVars['--drg-header-band-right']) * 1.25, 148)
-  assert.equal(zoomed.cssVars['--drg-header-band-height'], '35.2px')
-  assert.equal(parseFloat(zoomed.cssVars['--drg-header-band-height']) * 1.25, 44)
-  assert.equal(zoomed.cssVars['--drg-view-tabs-right'], '118.4px')
-  assert.ok(
-    zoomed.probes.length > 0 && zoomed.probes.every((probe) => probe.y === 22),
-    'drag probes follow the measured 44px band, not raw 40/20',
-  )
-  // No WCO: DSH's clearance variable and the native 140px controls are the explicit fallback.
-  const fallback = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1,
-    css: { '--dsh-frame-top-clearance': '48px', '--dsh-windows-titlebar-height': '40px' },
-    state: { tabs: tabs(), at },
-  })
-  assert.equal(fallback.cssVars['--drg-header-band-height'], '48px')
-  assert.equal(fallback.cssVars['--drg-view-tabs-right'], '148px')
-  assert.ok(fallback.probes.every((probe) => probe.y === 24))
-})
-
-test('the guest mirror keeps tabs steady across the right sidebar toggle in English guests', () => {
-  const local = loadClientPlugin({ document: fakeDocument() })
-  const header = { getAttribute: (name) => (name === 'data-dsh-header-band' ? 'title actions' : null) }
-  const tabs = {
-    getBoundingClientRect: () => ({ left: 800, right: 1100, top: 3, bottom: 29, width: 300, height: 26 }),
-  }
-  let utilitiesBox = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
-  let utilityButtons = []
-  const utilities = {
-    getBoundingClientRect: () => utilitiesBox,
-    querySelectorAll: () => utilityButtons,
-  }
-  const open = (zoom) => {
-    // The rendered utilities add the 28px English collapse button, its 2px margin and the 6px flex gap = 36px.
-    utilitiesBox = { left: 1292 - 36 * zoom, right: 1292, top: 6, bottom: 34, width: 36 * zoom, height: 28 }
-    utilityButtons = [
-      {
-        getAttribute: (name) => (name === 'aria-label' ? 'Collapse right panel' : null),
-        getBoundingClientRect: () => ({ left: 1292 - 36 * zoom + 6, right: 1292 - 8 * zoom, width: 28, height: 28 }),
-      },
-    ]
-  }
-  const harness = (zoom) =>
-    guestMirrorHarness(local, {
-      width: 1440,
-      zoom,
-      wco: {
-        visible: true,
-        getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
-      },
-      state: { header, tabs, utilities },
-    })
-  const hiddenAt1 = harness(1)
-  assert.equal(
-    hiddenAt1.cssVars['--drg-view-tabs-right'],
-    '192px',
-    'hidden utilities still reserve the 28+2+6 toggle span plus the 8px tab gap',
-  )
-  open(1)
-  const openAt1 = harness(1)
-  assert.equal(openAt1.cssVars['--drg-view-tabs-right'], '192px', 'English collapse control keeps tabs at the same x')
-  // zoom=1.25: the 36px toggle becomes 45 visual px; both states keep the 201px visual inset (160.8 layout px).
-  open(1.25)
-  const openAtZoom = harness(1.25)
-  assert.equal(openAtZoom.cssVars['--drg-view-tabs-right'], '160.8px')
-  assert.equal(parseFloat(openAtZoom.cssVars['--drg-view-tabs-right']) * 1.25, 201)
-  // The class-based control is recognized without any label too.
-  utilitiesBox = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
-  utilityButtons = []
-  const close = {
-    getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
-  }
-  const closedWithClass = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1,
-    wco: {
-      visible: true,
-      getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
-    },
-    state: { header, tabs, utilities, closeButton: close },
-  })
-  assert.equal(closedWithClass.cssVars['--drg-view-tabs-right'], '192px')
-  close.getBoundingClientRect = () => ({ left: 0, right: 28, top: 6, bottom: 34, width: 28, height: 28 })
-  utilitiesBox = { left: 1256, right: 1292, top: 6, bottom: 34, width: 36, height: 28 }
-  const openWithClass = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1,
-    wco: {
-      visible: true,
-      getTitlebarAreaRect: () => ({ width: 1152, height: 40, right: 1300, left: 0, top: 0, bottom: 40 }),
-    },
-    state: { header, tabs, utilities, closeButton: close },
-  })
-  assert.equal(openWithClass.cssVars['--drg-view-tabs-right'], '192px', '.dsh-claude-rightbar-close stays still too')
-})
-
-test('the guest mirror drops tabs instead of overlapping the title or caption controls', () => {
-  const local = loadClientPlugin({ document: fakeDocument() })
-  const tabs = {
-    getBoundingClientRect: () => ({ left: 0, right: 0, top: 3, bottom: 29, width: 900, height: 26 }),
-  }
-  // Plain DSH guest without the native band solver: 900px of tabs cannot fit in an 800px window.
-  const plain = guestMirrorHarness(local, { width: 800, zoom: 1, state: { tabs } })
-  assert.equal(plain.attributes['data-drg-tabs-hidden'], '')
-  assert.equal(plain.cssVars['--drg-header-pad-right'], '148px')
-  // Native headerBand present: the solver's attribute (without `tabs`) is authoritative.
-  const dropped = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1,
-    state: {
-      tabs,
-      header: { getAttribute: (name) => (name === 'data-dsh-header-band' ? 'title actions' : null) },
-    },
-  })
-  assert.equal(dropped.attributes['data-drg-tabs-hidden'], '')
-  const kept = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1,
-    state: {
-      tabs,
-      header: { getAttribute: (name) => (name === 'data-dsh-header-band' ? 'title actions tabs' : null) },
-    },
-  })
-  assert.equal(kept.attributes['data-drg-tabs-hidden'], undefined)
-})
-
-test('drag-gap sampling uses the zoom-converted band midpoint and validates the tail probe', () => {
-  const local = loadClientPlugin({ document: fakeDocument() })
-  const blocked = { closest: (selector) => (selector.includes('button') ? blocked : null) }
-  const result = guestMirrorHarness(local, {
-    width: 1440,
-    zoom: 1.25,
-    wco: {
-      visible: true,
-      getTitlebarAreaRect: () => ({ width: 1152, height: 44, right: 1300, left: 0, top: 0, bottom: 44 }),
-    },
-    state: { at: (x) => (x === 1291 ? blocked : null) },
-  })
-  assert.equal(result.cssVars['--drg-header-band-height'], '35.2px')
-  assert.ok(
-    result.probes.length > 0 && result.probes.every((probe) => probe.y === 22),
-    'drag probes use the measured 44px band midpoint in visual pixels',
-  )
-  assert.ok(
-    result.probes.some((probe) => probe.x === 1291),
-    'the tail probe at the right edge must be sampled',
-  )
-  assert.deepEqual(result.installed.dragGaps, [], 'a blocked final probe suppresses the tail gap')
-})
-
 test('session title mount replaces only fallback labels and observes rows that mount later', () => {
   const client = loadClientPlugin()
   const rows = []
@@ -5431,7 +4973,6 @@ test('desktop title backfill timer is cleared when the carrier closes', async ()
     await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
     const view = carrierView(carrierRoot(doc))
     guestScripts(view, (code) => {
-      if (code.includes('mountSidebarMirror')) return { collapsed: false, start: '48px', headerLeft: 296 }
       if (code.includes('mountHostRow')) return 'installed'
       if (code.includes('var rows=document.querySelectorAll')) return '[]'
       if (code.includes('TAKE_INTENTS')) return []
@@ -5444,223 +4985,6 @@ test('desktop title backfill timer is cleared when the carrier closes', async ()
     const titleTimer = intervals.find((entry) => entry.ms === 1200)
     await local.carrier.close()
     assert.ok(cleared.includes(titleTimer.id), 'closing the carrier clears the title backfill timer')
-  } finally {
-    await local.carrier.close()
-  }
-})
-
-test('the desktop caption lifts the conversation header into the top band without clipping it', async () => {
-  const { doc, local } = takeoverPage({ caption: '40px' })
-  try {
-    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
-    const view = carrierView(carrierRoot(doc))
-    const calls = guestScripts(view, () => 'ok')
-    fire(view, 'dom-ready')
-    await settle()
-    const topbar = calls.find((code) => code.includes('drg-guest-topbar'))
-    assert.ok(topbar, 'the guest layout script must be injected')
-    for (const rule of [
-      'header[data-window-drag]:has([data-conversation-header-leading])',
-      'margin-top:calc(-1 * var(--drg-header-band-height, var(--dsh-windows-titlebar-height)))!important;',
-      'height:var(--drg-header-band-height, var(--dsh-windows-titlebar-height))!important;',
-      'position:relative!important;z-index:2!important;',
-      'padding:0 var(--drg-header-pad-right, var(--drg-header-band-right, 148px)) 0 20px!important;',
-      'position:fixed!important;z-index:3!important;left:auto!important;right:var(--drg-view-tabs-right,148px)!important;',
-      ':is(:not([data-dsh-header-band]),[data-dsh-header-band~=tabs]) [data-dsh-view-tabs]{',
-      'header[data-window-drag]:has([data-conversation-header-leading])[data-dsh-header-band]:not([data-dsh-header-band~=tabs]) [data-dsh-view-tabs],',
-      'data-drg-tabs-hidden] header[data-window-drag]:has([data-conversation-header-leading]) [data-dsh-view-tabs]{display:none!important;}',
-      'right:var(--drg-header-band-right,148px)!important;',
-      'gap:6px!important;',
-      '[class*=\\"_centerCol\\"]:has(header[data-window-drag]){overflow:visible!important;}',
-    ]) {
-      assert.ok(topbar.includes(rule), 'missing topbar rule: ' + rule)
-    }
-    assert.ok(topbar.includes(':not([data-fullscreen])'), 'fullscreen drops the guest topbar layout')
-    assert.ok(topbar.includes('toggleAttribute("data-fullscreen"'), 'the host mirrors fullscreen state into the guest')
-  } finally {
-    await local.carrier.close()
-  }
-})
-
-test('the guest mirror reports header geometry and the native grips only cover guest-free gaps', async () => {
-  const local = loadClientPlugin({ document: fakeDocument() })
-  const script = local.carrier.sidebarMirror()
-  const observed = []
-  let resizeCallback = null
-  class FakeResizeObserver {
-    constructor(callback) {
-      resizeCallback = callback
-    }
-    observe(node) {
-      observed.push(node)
-    }
-    disconnect() {}
-  }
-  class FakeObserver {
-    constructor(callback) {
-      this.callback = callback
-    }
-    observe() {}
-    disconnect() {}
-  }
-  let headerLeft = 296
-  const header = {
-    getBoundingClientRect: () => ({
-      left: headerLeft,
-      top: 0,
-      right: headerLeft + 1000,
-      bottom: 40,
-      width: 1000,
-      height: 40,
-    }),
-  }
-  const blocked = {
-    closest: (selector) => (selector.includes('button') ? blocked : null),
-  }
-  const cssVars: Record<string, string> = {}
-  const documentElement = {
-    getAttribute: () => 'false',
-    style: {
-      setProperty: (name: string, value: string) => {
-        cssVars[name] = value
-      },
-    },
-  }
-  const tabs = {
-    getBoundingClientRect: () => ({ left: 800, right: 1100, top: 3, bottom: 29, width: 300, height: 26 }),
-  }
-  const utilities = {
-    getBoundingClientRect: () => ({ left: 1140, right: 1292, top: 6, bottom: 34, width: 152, height: 28 }),
-    querySelectorAll: () => [],
-  }
-  const guestWindow = {
-    document: {
-      documentElement,
-      querySelector: (selector) => {
-        if (selector === 'header[data-window-drag]') return header
-        if (selector.includes('_headerUtilities')) return utilities
-        return null
-      },
-      querySelectorAll: (selector) => (selector.includes('[data-dsh-view-tabs]') ? [tabs] : []),
-      elementFromPoint: (x) => (x >= 400 && x < 600 ? blocked : null),
-    },
-    innerWidth: 1440,
-    MutationObserver: FakeObserver,
-    ResizeObserver: FakeResizeObserver,
-    addEventListener() {},
-    getComputedStyle: () => ({
-      zoom: 1.1,
-      gap: '6px',
-      getPropertyValue: (name) => {
-        if (name === '--dsh-windows-titlebar-height') return '40px'
-        if (name === '--dsh-windows-menu-start') return '48px'
-        return ''
-      },
-    }),
-  }
-  const installed = new Function('window', 'return ' + script)(guestWindow)
-  assert.equal(installed.collapsed, false)
-  assert.equal(installed.start, '48px')
-  assert.equal(installed.headerLeft, 296, 'the header left edge is measured, not hard-coded')
-  assert.deepEqual(installed.dragGaps, [
-    { left: 84, right: 400 },
-    { left: 600, right: 800 },
-    { left: 1100, right: 1292 },
-  ])
-  assert.equal(
-    cssVars['--drg-view-tabs-right'],
-    '316px',
-    'the tabs reserve 28+2+gap for the sidebar toggle (2px margin included) with a 1.1 zoomed guest body',
-  )
-  assert.equal(cssVars['--drg-header-band-height'], '36.36px', 'band height is the measured titlebar height / zoom')
-  assert.equal(cssVars['--drg-header-band-right'], '134.55px', 'controls + 8 visual inset divided by zoom = 148px')
-  assert.equal(parseFloat(cssVars['--drg-view-tabs-right']) * 1.1, 347.6, 'visual tabs inset keeps the 8px gap')
-  assert.deepEqual(guestWindow.__drgBridgeQueue, [
-    {
-      action: 'caption-sidebar',
-      collapsed: false,
-      start: '48px',
-      viewportWidth: 1440,
-      headerLeft: 296,
-      dragGaps: [
-        { left: 84, right: 400 },
-        { left: 600, right: 800 },
-        { left: 1100, right: 1292 },
-      ],
-    },
-  ])
-  assert.equal(observed.length, 2, 'both the document and the header are observed for layout changes')
-  assert.equal(typeof resizeCallback, 'function')
-  headerLeft = 320
-  resizeCallback()
-  assert.equal(guestWindow.__drgBridgeQueue.at(-1).headerLeft, 320, 'layout movement reports fresh geometry')
-})
-
-test('the desktop carrier lays native drag strips over reported gaps and stops before the header', async () => {
-  const { doc, local } = takeoverPage({ caption: '40px' })
-  const takeScript = local.carrier.intentsScript()
-  try {
-    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
-    const root = carrierRoot(doc)
-    const view = carrierView(root)
-    guestScripts(view, (code) => {
-      if (code.includes('mountSidebarMirror')) {
-        return {
-          collapsed: false,
-          start: '48px',
-          headerLeft: 296,
-          dragGaps: [
-            { left: 84, right: 296 },
-            { left: 500, right: 700 },
-          ],
-        }
-      }
-      if (code.includes('mountHostRow')) return 'installed'
-      if (code === takeScript) return []
-      return 'ok'
-    })
-    fire(view, 'dom-ready')
-    fire(view, 'did-stop-loading')
-    await settle(60)
-    const grips = root.children.filter((node) => node.className === 'drg-carrier-grip')
-    assert.equal(grips.length, 2, 'one base strip plus one extra for the second gap')
-    assert.equal(grips[0].style.left, '84px')
-    assert.equal(grips[0].style.width, '212px')
-    assert.equal(grips[0].style.height, '40px')
-    assert.equal(grips[0].style.right, 'auto')
-    assert.equal(grips[0].attributes['data-drg-grip-extra'], undefined)
-    assert.equal(grips[1].attributes['data-drg-grip-extra'], '')
-    assert.equal(grips[1].attributes['data-testid'], undefined, 'extra strips are not the tested base grip')
-    assert.equal(grips[1].style.left, '500px')
-    assert.equal(grips[1].style.width, '200px')
-    assert.equal(grips[1].style.right, 'auto')
-    assert.match(grips[1].style.cssText, /app-region:drag/)
-    assert.equal(grips[1].style.height, '40px')
-  } finally {
-    await local.carrier.close()
-  }
-})
-
-test('without gap reports the desktop grip falls back to the sidebar band before the known header', async () => {
-  const { doc, local } = takeoverPage({ caption: '40px' })
-  const takeScript = local.carrier.intentsScript()
-  try {
-    await local.carrier.open({ hostId: 'h_a', url: CARRIER_URL })
-    const root = carrierRoot(doc)
-    const view = carrierView(root)
-    guestScripts(view, (code) => {
-      if (code.includes('mountSidebarMirror')) return { collapsed: false, start: '48px', headerLeft: 296 }
-      if (code.includes('mountHostRow')) return 'installed'
-      if (code === takeScript) return []
-      return 'ok'
-    })
-    fire(view, 'dom-ready')
-    fire(view, 'did-stop-loading')
-    await settle(60)
-    const grip = root.children.find((node) => node.className === 'drg-carrier-grip')
-    assert.equal(grip.style.left, '84px')
-    assert.equal(grip.style.width, '212px', 'the strip stops at the conversation header left edge')
-    assert.equal(grip.style.right, 'auto')
   } finally {
     await local.carrier.close()
   }

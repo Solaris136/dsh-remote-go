@@ -50,8 +50,6 @@ declare global {
     __drgStoragePartition?: string
     /** A global the injected caption script reads off the guest's own `window`. */
     MutationObserver: typeof MutationObserver
-    /** Guest-only: watched for header geometry changes; absent on some restricted pages. */
-    ResizeObserver?: typeof ResizeObserver
     /** Guest-only: replaced by the capability bridge; optional so a frozen page keeps its own. */
     Notification?: unknown
     /** Guest-only: wrapped so service-worker notifications use the same capability bridge. */

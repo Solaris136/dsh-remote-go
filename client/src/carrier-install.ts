@@ -59,14 +59,7 @@ function startHostRowPoll(entry: CarrierEntry) {
         for (const intent of value) {
           // A rail report is news about the band, not a click: it moves the menubar and never reaches the dispatch.
           if (isCaptionSidebarIntent(intent)) {
-            applyGuestSidebar(
-              entry,
-              intent.collapsed === true,
-              typeof intent.start === 'string' ? intent.start : '',
-              intent.headerLeft,
-              intent.dragGaps,
-              intent.viewportWidth,
-            )
+            applyGuestSidebar(entry, intent.collapsed === true, typeof intent.start === 'string' ? intent.start : '')
             continue
           }
           // Every guest intent goes through the same allow-list and hostId override as the browser frame.

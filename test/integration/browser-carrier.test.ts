@@ -704,7 +704,9 @@ test(
             return Boolean(
               guest &&
               guest.documentElement.hasAttribute('data-windows-titlebar') &&
-              guest.querySelector('[data-sidebar-toggle]'),
+              guest.querySelector('[data-sidebar-toggle]') &&
+              guest.querySelector('#drg-host-row') &&
+              guest.querySelector('#drg-host-row').getBoundingClientRect().height > 0,
             )
           },
           // Timer polling: a backgrounded page throttles requestAnimationFrame, which timed this out on CI.
@@ -724,6 +726,35 @@ test(
         })
         throw new Error(`the desktop guest did not boot: ${JSON.stringify(state)} (${error.message})`)
       }
+      const desktopTopbar = await desktopPage.evaluate(() => {
+        const guest = document.querySelector('[data-guest-seat]').contentDocument
+        const row = guest.querySelector('#drg-host-row')
+        const rect = row ? row.getBoundingClientRect() : null
+        return {
+          topbarStyle: guest.getElementById('drg-guest-topbar') !== null,
+          row: rect
+            ? {
+                left: Math.round(rect.left),
+                top: Math.round(rect.top),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height),
+              }
+            : null,
+        }
+      })
+      assert.equal(desktopTopbar.topbarStyle, false, 'no topbar takeover stylesheet is injected')
+      assert.ok(
+        desktopTopbar.row && desktopTopbar.row.height > 0,
+        'the host switcher row is visible in the guest sidebar',
+      )
+      assert.ok(
+        desktopTopbar.row.left >= 0 && desktopTopbar.row.left < 120,
+        `the host row sits in the guest left sidebar (left=${desktopTopbar.row.left})`,
+      )
+      assert.ok(
+        desktopTopbar.row.top >= 0 && desktopTopbar.row.top < 260,
+        `the host row sits near the top of the guest sidebar (top=${desktopTopbar.row.top})`,
+      )
       // Whatever layout the remote UI persisted, start from the expanded rail this page is about.
       await desktopPage.evaluate(() => {
         const guest = document.querySelector('[data-guest-seat]').contentDocument

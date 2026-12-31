@@ -43,17 +43,29 @@ function seedLocalWebUiState(hostId: string, entries: Record<string, string>): v
 }
 /** Guest script (desktop webview): write snapshot keys into the guest's native localStorage and remove stale dsh.* keys. */
 function desktopUiStateRestoreScript(entries: Record<string, string> | null): string {
+  const sorted: Record<string, string> = {}
+  const source = entries || {}
+  for (const key of Object.keys(source).sort()) sorted[key] = source[key]
   return (
     '(function(seeded){try{' +
     'var raw=window.localStorage;if(!raw||typeof raw.getItem!=="function"||typeof raw.setItem!=="function")return false;' +
     'var keep={};for(var k in seeded){if(Object.prototype.hasOwnProperty.call(seeded,k))keep[k]=String(seeded[k])}' +
+    'var keepJson=JSON.stringify(keep),marker="__drgUiStateSeeded";' +
+    // After our own reload the restored app has already booted from these keys; a second hydrate must not clobber
+    // whatever the app wrote to storage while booting (the same snapshot is identified by its canonical JSON).
+    'try{var session=window.sessionStorage;if(session&&session.getItem(marker)===keepJson)return false}catch(_error){}' +
     'function own(key){return typeof key==="string"&&(key.indexOf("dsh.")===0||key.indexOf("dsh-")===0)}' +
-    'var current=[];for(var i=0;i<raw.length;i+=1){var key=raw.key(i);if(own(key))current.push(key)}' +
-    'var changed=false;for(var j=0;j<current.length;j+=1){var key=current[j];if(!Object.prototype.hasOwnProperty.call(keep,key)){raw.removeItem(key);changed=true}}' +
-    'for(var k in keep){if(Object.prototype.hasOwnProperty.call(keep,k)&&raw.getItem(k)!==keep[k]){raw.setItem(k,keep[k]);changed=true}}' +
+    'function apply(){var changed=false;var current=[];for(var i=0;i<raw.length;i+=1){var key=raw.key(i);if(own(key))current.push(key)}' +
+    'for(var j=0;j<current.length;j+=1){var key=current[j];if(!Object.prototype.hasOwnProperty.call(keep,key)){raw.removeItem(key);changed=true}}' +
+    'for(var k in keep){if(Object.prototype.hasOwnProperty.call(keep,k)&&raw.getItem(k)!==keep[k]){raw.setItem(k,keep[k]);changed=true}}return changed}' +
+    'var changed=apply();' +
+    // The remote page's own pagehide handlers (DSH stores and plugins) rewrite preferences with the old in-memory
+    // state when the reload below unloads this document. Re-apply the snapshot last on unload so the reloaded
+    // document boots from it, and mark the session only then so the post-reload hydrate is skipped.
+    'if(changed&&typeof window.addEventListener==="function"){var guard=function(){try{apply();try{var session=window.sessionStorage;if(session)session.setItem(marker,keepJson)}catch(_error){}}catch(_error){}};window.addEventListener("pagehide",guard);window.addEventListener("beforeunload",guard)}' +
     'return changed;' +
     '}catch(_error){return false}})(' +
-    JSON.stringify(entries || {})
+    JSON.stringify(sorted)
       .replace(/</g, '\\u003c')
       .replace(/\u2028/g, '\\u2028')
       .replace(/\u2029/g, '\\u2029') +

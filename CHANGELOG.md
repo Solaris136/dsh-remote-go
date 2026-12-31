@@ -16,7 +16,6 @@
 - **远端 DSH 管理命令**：每台主机可选填 `restartCommand` / `stopCommand`（如 `dsh_web restart` / `dsh_web stop`）。配置后「重启」「关闭远端 DSH」经 SSH exec 执行对应命令（成功要求退出码 0，失败给出清晰诊断）；重启成功后重新解析 attach 目标（命令模式重跑附着命令拿新 URL/token，launch 模式重读远端注册表/日志），重建隧道并更新访问地址，不另起第二个实例；关闭成功后断开并清理本地隧道、清除保存的 attach token 并提示已停止。未配置时保持原有受管启动流程，未配置管理命令的 url/log 附着主机仍禁用重启/关闭。新增 API 字段 `attach.mode = "command"`、`attach.command`、`attach.restartCommand`、`attach.stopCommand`，`HostView` 增加 `attachCommand` / `restartCommand` / `stopCommand`；`API_VERSION` 升到 `2.18`（只增字段与能力）。
 - **远端 DSH 受管启动端口可配置**：主机新增 `remotePort`（默认仍为 `0` 随机端口）；设置后以 `--port <remotePort>` 启动，并兼容接管、重启、关闭与端口检测。
 - **远端界面状态跨重连与重启保留**：新增按主机隔离的远端界面快照（只保存 `dsh.*` / `dsh-*` 的 `localStorage` 偏好，例如对话/侧栏宽度 `dsh.layout.widths`、工作区排序与分组 `dsh.workspace.view.v5`、上次会话 `dsh.sessions.current`），存在 Host 的状态存储中。Web 载体的同源代理在远端 DSH 启动前注入早期脚本恢复并回写这些键；桌面载体在 guest 加载后恢复并按变化轮询保存。每台主机的 UI 隧道本地端口新增可配置的 `localPort`（默认 `0`：首次连接自动选择并记住，重连与本地 DSH 重启沿用；端口被占用时自动换一个并记住）。因此断开重连、远端重挂、Windows DSH 重启或本地端口变化后，不再丢失对话区宽度/工作区排序，也不会回到新建会话页。不同主机、远端地址、启动 profile 或附着目标的状态相互隔离；删除主机同时清理其快照。
-- **Windows 整窗接管的原生顶栏布局**：Windows 桌面端接管远端 DSH 时，远端对话区顶栏抬入窗口标题带，与本地原生 DSH 的单行顶栏一致（全屏时保留远端原生布局）；视图标签保留宿主的悬停自动显隐与 6px 紧凑间距，并固定锚定到视口右侧、打开右侧边栏时不再被推挤（预留右侧栏收起按钮的宽度，标签位置在侧栏开合前后保持不动）；拖拽区域按远端侧栏与顶栏控件位置（按宿主/guest 的 CSS 布局宽度校正缩放并随 header 动态刷新）自动避让，并始终把视图标签与顶栏工具区排除在拖拽条之外，避免悬停显示标签时旧拖拽条吞掉点击，不遮挡窗口按钮、标题栏菜单和远端工具栏按钮。
 - **快捷键跟随当前选中的主机**：切到某台远端主机时，窗口把键盘焦点交给该主机的远端界面（桌面端 webview / Web 端 iframe），此后快捷键由该远端页面处理；切回本地或隐藏远端接管层时释放远端焦点，交还本地 DSH。
 - **远端外链与系统通知由 Windows 侧接管**：远端页面里的 HTTP(S) 外链（捕获阶段的普通左键点击、`window.open` / `target=_blank` 以及桌面壳拒绝的新窗口请求）统一交给 Windows 默认浏览器打开；同源路由、修饰键点击、下载控件与登录空白弹窗保持原样，不安全 URL 或本地浏览器不可用时显示可见提示。远端页面的 Web Notification（含 Service Worker 通知）经能力桥交由 Windows 本机发送系统 Toast；非 Windows Host 或系统 Toast 不可用时拒绝通知权限并优雅降级，不影响页面其余功能。
 
@@ -27,6 +26,7 @@
 
 ### 修复
 
+- **远端顶栏恢复上游默认处理**：撤掉 PR 分支额外加的远端顶栏占管——不再注入 `#drg-guest-topbar` 样式、视图标签/顶栏工具区的 `position:fixed` 改写、`_centerCol` 的 `overflow:visible` 改写与拖拽 gap 扫描/多条 grip，也不再隐藏或摘除页签。恢复上游既有的 caption 机制：有标题栏带时向 guest 注入 `data-windows-titlebar` / `--dsh-windows-titlebar-height` / `data-fullscreen`，桌面 carrier 占满窗口（`top:0`）并补回标题栏拖拽条与 `drg-caption-live`，guest 侧栏折叠时本地标题栏菜单跟随 `--dsh-windows-menu-start`。由此修复页签大量折叠进「…」、主代理/子代理与会话标题下拉点击无响应、插件详情页右栏无法上下滚动，以及实体 `Ctrl+Alt+K` 无法触发远端搜索等问题；主机切换条仍注入远端左侧栏顶部。
 **快捷键、通知与声音按焦点侧接管**：远端 guest 聚焦时，DSH 桌面壳主进程在 `before-input-event` 捕获的快捷键经 `dshDesktop.keyboard` 订阅转交给当前活动的远端 guest，并按 `desktop:* → web:*` 绑定表映射（如 `Ctrl+K → Ctrl+Alt+K`、`Ctrl+N → Ctrl+Alt+N`、`Ctrl+B → Ctrl+Alt+B`、`Ctrl+, → Ctrl+Alt+,`、`Ctrl+P/T/O/W/R`、`Ctrl+Alt+O → Ctrl+Shift+O`、`Ctrl+Alt+B → Ctrl+Shift+B`、`Ctrl+Alt+F → Ctrl+Shift+F`、`Ctrl+Shift+A → Ctrl+Alt+A` 等）；只有当前显示的 host lease 生效，本地输入框/对话框聚焦时不转发，切回本地、切换主机或隐藏接管层时释放焦点与音频。
 - **远端音频随焦点暂停/恢复**：能力桥注入的焦点门控包装 `Audio` / `HTMLMediaElement` 与 `AudioContext`，远端失焦时暂停播放中的媒体、挂起运行中的 WebAudio（桌面端同时 `setAudioMuted`），本地聚焦时不启动远端新请求的声音；远端重新聚焦或切回远端时恢复此前播放的媒体/上下文。注入前已创建、之后创建节点并 `connect()` 的 WebAudio 上下文也会被识别。远端 `Notification` 仍只经 Windows Toast 投递一次，本地 DSH 通知不受影响。
 
