@@ -20,11 +20,6 @@ interface DesktopCarrierEntry extends CarrierEntry {
   lease: string
   root: HTMLElement
   view: WebviewElement
-  grip: HTMLElement | null
-  caption: { height: number } | null
-  captionApplied: boolean
-  sidebarCollapsed: boolean | null
-  sidebarStart: string
   url: string
   rowInstalled: boolean
   failed: boolean
@@ -157,27 +152,11 @@ async function createDesktopCarrier(
   }
   if (!reservation || typeof reservation.lease !== 'string' || typeof reservation.partition !== 'string') return null
   if (reservation.lease === '') return null
-  const caption = desktopCaption()
-  if (caption !== null) watchCaptionState()
-  // A guest taught the desktop layout reserves the caption band itself, so the carrier covers the whole window.
-  // Without a band to mirror (the Web build, a macOS window) the guest starts below it: those clicks belong to the OS.
-  const top = caption === null ? CAPTION_FALLBACK_HEIGHT + 'px' : '0px'
-  const geometry = 'position:fixed;left:0;right:0;bottom:0;top:' + top + ';z-index:2147483000'
+  if (desktopCaption() !== null) watchCaptionState()
+  // The guest keeps its own default layout (no caption marker, no topbar CSS): the carrier starts below the local
+  // titlebar so the host's own menus, drag region and window controls stay in charge. Fullscreen reclaims the band.
+  const geometry = 'position:fixed;left:0;right:0;bottom:0;top:' + desktopCaptionTop() + 'px;z-index:2147483000'
   const { root, style, errorLayer } = createCarrierShell(hostId, geometry, message, options.localLabel)
-  // A guest over the band loses the window drag (Electron ignores app regions there), so this strip hands it back.
-  // The guest's fixed caption controls sit left of it, and the shell's caption menus paint above the whole carrier.
-  let grip = null
-  if (caption !== null) {
-    grip = document.createElement('div')
-    grip.className = 'drg-carrier-grip'
-    grip.setAttribute('data-testid', 'remote-overlay-grip')
-    grip.style.cssText =
-      'position:absolute;left:' +
-      CAPTION_GRIP_LEFT +
-      'px;right:0;top:0;height:' +
-      caption.height +
-      'px;z-index:1;-webkit-app-region:drag'
-  }
   // The file's only assertion: `lib.dom` types the tag as `HTMLElement`; `WebviewElement` adds the member it calls.
   const view = document.createElement('webview') as WebviewElement
   view.className = 'drg-carrier-view'
@@ -210,11 +189,6 @@ async function createDesktopCarrier(
     lease: String(reservation.lease),
     root,
     view,
-    grip,
-    caption,
-    captionApplied: false,
-    sidebarCollapsed: null,
-    sidebarStart: '',
     url,
     failed: false,
   }
@@ -232,15 +206,6 @@ async function createDesktopCarrier(
     // The committed remote document: restore saved UI state before DSH reads it, reloading once when needed.
     void hydrateDesktopUiState(entry)
   })
-  // Every committed navigation drops the injected marker: re-apply it before the first paint and forget the old rail.
-  view.addEventListener('dom-ready', () => {
-    if (entry.view !== view) return
-    applyGuestSidebar(entry, null)
-    applyGuestCaption(entry).then((applied) => {
-      if (entry.view !== view) return
-      syncCarrierCaption(entry, applied)
-    })
-  })
   view.addEventListener('did-stop-loading', () => {
     if (entry.view !== view) return
     errorLayer && hideCarrierError(errorLayer)
@@ -248,33 +213,24 @@ async function createDesktopCarrier(
     // The document is there: a switch waiting for it may show the guest from here on.
     markCarrierReady(entry)
     // Re-install after every load stop: a reload wipes the injected DOM, so installing once leaves the window bare.
-    // Both scripts are idempotent, and the caption must land before the row measures the sidebar it enters.
-    applyGuestCaption(entry)
-      .then(async (applied) => {
-        if (entry.view !== view) return false
-        syncCarrierCaption(entry, applied)
-        // A guest that reserved the band also owns the caption menubar's inset: learn its rail before the row lands.
-        await installSidebarMirror(entry)
-        if (entry.view !== view) return false
-        return installHostRow(entry)
-      })
-      .then(async (live) => {
-        if (entry.view !== view) return
-        // The download and capability bridges are independent of the row's target: install them even collapsed.
-        const tools = await installGuestTools(entry)
-        if (entry.view !== view) return
-        const capabilities = await installCapabilityBridge(entry)
-        if (entry.view !== view) return
-        await installGuestFocus(entry)
-        if (entry.view !== view) return
-        syncCarrierGuestFocus(entry)
-        // Recovered titles are optional: start the backfill after the bridges, never block the row on it.
-        startDesktopSessionTitles(entry)
-        // Each committed document is a fresh install attempt; a sidebar that is not mounted yet retries with backoff.
-        entry.installAttempts = 0
-        if (!live || !tools || !capabilities) scheduleCarrierInstall(entry)
-        if (carrierPool.current === entry.hostId) startHostRowPoll(entry)
-      })
+    // The injected scripts are idempotent, and the guest's own topbar is left untouched.
+    installHostRow(entry).then(async (live) => {
+      if (entry.view !== view) return
+      // The download and capability bridges are independent of the row's target: install them even collapsed.
+      const tools = await installGuestTools(entry)
+      if (entry.view !== view) return
+      const capabilities = await installCapabilityBridge(entry)
+      if (entry.view !== view) return
+      await installGuestFocus(entry)
+      if (entry.view !== view) return
+      syncCarrierGuestFocus(entry)
+      // Recovered titles are optional: start the backfill after the bridges, never block the row on it.
+      startDesktopSessionTitles(entry)
+      // Each committed document is a fresh install attempt; a sidebar that is not mounted yet retries with backoff.
+      entry.installAttempts = 0
+      if (!live || !tools || !capabilities) scheduleCarrierInstall(entry)
+      if (carrierPool.current === entry.hostId) startHostRowPoll(entry)
+    })
   })
   view.addEventListener('did-fail-load', (event: WebviewLoadFailure) => {
     if (entry.view !== view) return
@@ -284,9 +240,8 @@ async function createDesktopCarrier(
     if (!isMainFrame || aborted) return
     entry.failed = true
     showCarrierError(errorLayer)
-    // The failure line is the page now: show it rather than wait for a frame, and hand the caption band back.
+    // The failure line is the page now: show it rather than wait for a frame.
     markCarrierReady(entry)
-    syncCarrierCaption(entry, false)
   })
   // Every new-window request the desktop shell refuses (window.open, target=_blank, modified clicks)
   // reaches its owner through this lease-scoped listener. Route web URLs to the Windows browser here.
@@ -319,7 +274,6 @@ async function createDesktopCarrier(
     // swallow-ok: a shell without the listener still has the injected window.open and anchor capture
   }
   root.append(style, view, errorLayer)
-  if (grip !== null) root.append(grip)
   document.body.appendChild(root)
   return entry
 }

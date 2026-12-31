@@ -362,11 +362,6 @@ interface CarrierEntry {
   /** Desktop guest only. */
   lease?: string
   view?: WebviewElement
-  grip?: HTMLElement | null
-  caption?: { height: number } | null
-  captionApplied?: boolean
-  sidebarCollapsed?: boolean | null
-  sidebarStart?: string
   /** Remote UI state persistence (desktop guest only). */
   uiStateTimer?: TimerHandle | null
   uiStateLast?: string
@@ -374,14 +369,6 @@ interface CarrierEntry {
   uiStateSavePromise?: Promise<unknown> | null
   uiStateRestoring?: boolean
   uiStateReloads?: number
-  /** Guest document innerWidth in CSS pixels, used to map guest geometry into host CSS coordinates. */
-  viewportWidth?: number | null
-  /** Left edge of the guest's conversation header: where the native drag strip must stop. */
-  headerLeft?: number | null
-  /** Safe top-band intervals reported by the guest; null keeps the legacy full-width strip. */
-  dragGaps?: DragGap[] | null
-  /** All drag strips laid over the caption band; [0] is the original grip, later ones cover header gaps. */
-  grips?: HTMLElement[]
   /** Removes the desktop shell's window-open listener for this guest lease. */
   windowOpenOff?: (() => void) | null
   /** Browser frame only. */
@@ -446,17 +433,12 @@ interface GuestIntentLike {
   code?: unknown
   hostId?: unknown
   target?: unknown
-  collapsed?: unknown
-  start?: unknown
   tag?: unknown
   title?: unknown
   body?: unknown
   system?: unknown
   granted?: unknown
   silent?: unknown
-  viewportWidth?: unknown
-  headerLeft?: unknown
-  dragGaps?: unknown
   active?: unknown
 }
 /** What `sanitizeGuestIntent` lets through, after the allow-list and the host override. */
@@ -479,19 +461,6 @@ interface SafeGuestIntent {
   granted?: boolean
   silent?: boolean
   active?: boolean
-}
-/** One safe interval along the caption band for a native window-drag strip. */
-interface DragGap {
-  left: number
-  right: number
-}
-/** The rail report a guest queues: `{ collapsed, start }` from `mountSidebarMirror`, plus layout geometry. */
-type GuestSidebarReport = {
-  collapsed: unknown
-  start?: unknown
-  viewportWidth?: number | null
-  headerLeft?: number | null
-  dragGaps?: DragGap[] | null
 }
 
 // ---- the host switcher row ------------------------------------------------------------------

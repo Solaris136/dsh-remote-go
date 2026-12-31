@@ -486,7 +486,6 @@ async function showOverlayNow(hostId: string, options: CarrierShowOptions): Prom
   } else {
     revealCarrier(entry).catch(() => {})
   }
-  ownCaptionBand(entry, entry.captionApplied === true)
   updateSwitcher({ current: hostId })
   if (entry.rowInstalled === true) {
     pushGuestHostRow()
@@ -507,7 +506,6 @@ function hideOverlays() {
   }
   carrierPool.current = null
   restoreLocalTitle()
-  ownCaptionBand(null, false)
 }
 /** Set by the overlay host: a disposed carrier invalidates the launch URL kept for it. */
 let onCarrierDisposed: ((hostId: string) => void) | null = null
@@ -524,7 +522,6 @@ async function disposeCarrier(entry: MaybeCarrier) {
   if (!wasShown) setGuestAudioActive(entry, false)
   if (wasShown) {
     carrierPool.current = null
-    ownCaptionBand(null, false)
   }
   if (entry.kind === 'web') stopTitleBridge(entry)
   // The window that filled the page is gone: hand the local title back before the guest teardown (unless another
@@ -571,7 +568,6 @@ async function closeOverlay() {
   for (const entry of carrierPool.entries) if (entry.kind === 'web') stopTitleBridge(entry)
   restoreLocalTitle()
   carrierPool.current = null
-  ownCaptionBand(null, false)
   if (captionStateWatcher !== null) {
     captionStateWatcher.disconnect()
     captionStateWatcher = null

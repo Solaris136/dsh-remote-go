@@ -57,18 +57,8 @@ function startHostRowPoll(entry: CarrierEntry) {
       .then((value) => {
         if (!value || !Array.isArray(value) || value.length === 0 || carrierPool.poll !== entry) return
         for (const intent of value) {
-          // A rail report is news about the band, not a click: it moves the menubar and never reaches the dispatch.
-          if (isCaptionSidebarIntent(intent)) {
-            applyGuestSidebar(
-              entry,
-              intent.collapsed === true,
-              typeof intent.start === 'string' ? intent.start : '',
-              intent.headerLeft,
-              intent.dragGaps,
-              intent.viewportWidth,
-            )
-            continue
-          }
+          // A document still carrying an older rail report must never be mistaken for a switcher click.
+          if (intent && typeof intent === 'object' && intent.action === 'caption-sidebar') continue
           // Every guest intent goes through the same allow-list and hostId override as the browser frame.
           const safe = sanitizeGuestIntent(intent, entry.hostId)
           const answer = safe === null ? undefined : dispatchSwitcherIntent(safe)

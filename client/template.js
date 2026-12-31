@@ -572,11 +572,6 @@ window.__ModuleLoader__.load({
     }
     /* The shell's overlay seat may have to float above a remote guest window. */
     [data-shell-overlay] { z-index: 2147483001; }
-    /* While a guest fills the window it also paints the caption band, which the desktop
-       window's own caption row sits on: the shell's caption menus (Windows) are the only
-       local chrome left in that band, so they have to paint above the guest to stay usable.
-       The class is only present while a guest owns the band. */
-    html.drg-caption-live body > [data-windows-menu] { z-index: 2147483002; }
 `
 
     // The spliced bundle reads both (`React` through its `h` calls, `CSS` through the stylesheet

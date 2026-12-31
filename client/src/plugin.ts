@@ -344,7 +344,7 @@ const __test = Object.assign(
   { stateInstance, isNewerState, createFrameBatch, createLogPump, passwordEnterSubmits, streamRetryDelay },
   { initialDraft, buildHostInput, validateHostDraft, validateSettingsDraft, settingsPatchFromDraft },
   { settingsDraft, parseMaskedAddress, limits: HOST_LIMITS, sanitizeGuestIntent, createCarrierErrorLayer },
-  { createLoadGuard, isValidLoopbackUrl, loadTimeoutMs: CARRIER_LOAD_TIMEOUT_MS, captionMenuStart, withTimeout },
+  { createLoadGuard, isValidLoopbackUrl, loadTimeoutMs: CARRIER_LOAD_TIMEOUT_MS, withTimeout },
   { STRINGS, zh, en, interpolate, makeFallbackT, localeKey: dictionaryKey, localeOf },
   { translatorOf, resolveText, resolveTextList, LOCAL_ERRORS },
   {
@@ -387,7 +387,6 @@ const __drgExport = {
       bridge: (win: Window) => mountCapabilityBridge(win),
       partition: (win: Window, hostId: unknown) => mountGuestStorage(win, hostId),
     },
-    { sidebarMirror: () => SIDEBAR_MIRROR_SCRIPT, intentsScript: () => TAKE_INTENTS_SCRIPT },
-    { captionMenuStart: (collapsed: unknown, start?: unknown) => captionMenuStart(collapsed, start) },
+    { intentsScript: () => TAKE_INTENTS_SCRIPT },
   ),
 }
